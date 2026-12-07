@@ -130,3 +130,11 @@ def test_retry_returns_to_filtered_list(lib, authed):
     r = authed.post("/tracks/t5/retry", data={"csrf_token": csrf, "back": "//evil.example"},
                     follow_redirects=False)
     assert r.headers["location"] == "/"
+
+
+def test_static_files_are_versioned_so_updates_show_at_once(authed):
+    page = authed.get("/tracks").text
+    css = re.search(r'href="(/static/style\.css\?v=[0-9a-f]{12})"', page).group(1)
+    assert re.search(r'src="/static/app\.js\?v=[0-9a-f]{12}"', page)
+    assert "immutable" in authed.get(css).headers["cache-control"]
+    assert authed.get("/static/style.css").headers["cache-control"] == "no-cache"
