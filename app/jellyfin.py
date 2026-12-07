@@ -90,6 +90,11 @@ class Jellyfin:
             self.db.set_setting("jellyfin_last_refresh", json.dumps({"ok": False, "error": str(exc)}))
             self.db.log_event("settings", f"Jellyfin rescan failed: {exc}")
 
+    def auto_refresh(self, delay: float = 30.0) -> None:
+        """Rescan after YTMLS changed files, unless automatic rescans are turned off."""
+        if self.db.get_setting("jellyfin_auto") != "0":
+            self.request_refresh(delay)
+
     def request_refresh(self, delay: float = 30.0) -> None:
         """Schedule a rescan shortly, collapsing bursts of changes into one."""
         if not self.configured():

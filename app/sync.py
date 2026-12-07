@@ -236,7 +236,7 @@ class SyncEngine:
             try:
                 self._update_memberships(source, summary)
             finally:
-                self._save_from_source(source, gen)
+                self.save_cookies_from(source, gen)
             summary.removals_cancelled = self._cancel_stale_removals()
 
             problem = media.folder_problem(self.music_dir)
@@ -273,7 +273,7 @@ class SyncEngine:
 
     # ------------------------------------------------------------ sign-in
 
-    def _save_from_source(self, source: LibrarySource, gen: str | None) -> None:
+    def save_cookies_from(self, source: LibrarySource, gen: str | None) -> None:
         get = getattr(source, "refreshed_cookies", None)
         if get is None:
             return
@@ -305,7 +305,7 @@ class SyncEngine:
                 self.cookies.record_failure(f"Sign-in check failed: {exc}")
                 return False
             self.cookies.record_ok()
-            self._save_from_source(source, gen)
+            self.save_cookies_from(source, gen)
             return True
         finally:
             self._lock.release()

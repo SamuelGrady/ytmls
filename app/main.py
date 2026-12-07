@@ -19,6 +19,7 @@ from fastapi import Body, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from . import media, security, tracklist
 from .config import Settings, load_settings
@@ -29,7 +30,8 @@ from .notify import Notifier
 from .editor import EditError, MetadataEditor
 from .jellyfin import Jellyfin, JellyfinError
 from .lyrics import LrclibClient, LyricsUnavailable
-from .sync import DEFAULTS, LYRICS_LABELS, Scheduler, SyncBusy, SyncEngine, SyncSummary, get_option, parse_names
+from .sync import (DEFAULTS, LYRICS_LABELS, Scheduler, SyncBusy, SyncEngine, SyncSummary, get_option, parse_names,
+                   plural)
 from .security import LoginThrottle, Session, SessionStore, Vault
 from .ytauth import CookieStore
 from .ytm import CookieError, LibrarySource, ReadOnlyYTMusic, parse_cookies
@@ -85,7 +87,8 @@ CSP = (
 )
 
 
-MAX_COVER_UPLOAD = 10 * 1024 * 1024
+MAX_COVER_UPLOAD = media.MAX_COVER_BYTES
+SYNC_BUSY = "A sync is running. Try again when it finishes."
 FORM_OVERHEAD = 256 * 1024
 
 
@@ -147,8 +150,8 @@ def create_app(
     editor = MetadataEditor(db, engine, settings.music_dir)
 
     def after_sync(status: str, summary: SyncSummary, error: str | None) -> None:
-        if (summary.downloaded or summary.relocated or summary.retagged or summary.lyrics_added) and db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh(delay=5)
+        if summary.downloaded or summary.relocated or summary.retagged or summary.lyrics_added:
+            jellyfin.auto_refresh(delay=5)
         notifier.new_library_items(summary.library_new)
         notifier.sync_finished(status, summary.headline(), summary.detail_lines(include_library=False),
                                len(summary.removals_queued), error,
@@ -240,6 +243,24 @@ def create_app(
         if not security.csrf_matches(s.csrf_token, token):
             raise Forbidden("token")
 
+    def require_form(request: Request, csrf_token: str) -> Session:
+        s = require(request)
+        require_csrf(request, s, csrf_token)
+        return s
+
+    def require_api_write(request: Request) -> Session:
+        s = require(request, api=True)
+        require_csrf(request, s, request.headers.get("x-csrf-token"))
+        return s
+
+    async def cover_upload(form) -> bytes | None:
+        upload = form.get("cover")
+        return await upload.read(MAX_COVER_UPLOAD + 1) if getattr(upload, "filename", None) else None
+
+    def totp_setup(secret: str, username: str, **extra) -> dict[str, Any]:
+        qr = segno.make(security.totp_uri(secret, username), error="m").svg_inline(scale=5, dark="#111", light="#fff")
+        return {"secret": secret, "qr": qr, **extra}
+
     def pre_token(request: Request) -> str:
         return request.cookies.get(PRE_COOKIE) or secrets.token_urlsafe(24)
 
@@ -299,9 +320,7 @@ def create_app(
                 "YouTube Music rejected the cookies. They may have expired. Export new ones."
             ) from exc
         cookie_store.record_ok()
-        refreshed = getattr(source, "refreshed_cookies", None)
-        if refreshed is not None:
-            cookie_store.save_refreshed(refreshed(), gen)
+        engine.save_cookies_from(source, gen)
         return result.summary()
 
     # ------------------------------------------------------------ middleware & errors
@@ -480,7 +499,7 @@ def create_app(
             "s": s, "items": items, "csrf": s.csrf_token,
             "last_refresh": float(last) if last else None,
             "status": sync_status(),
-            "folder_problem": media_folder_problem(),
+            "folder_problem": media.folder_problem(settings.music_dir),
             "has_cookies": db.get_setting("ytm_cookies_enc") is not None,
             "new_count": sum(1 for i in items if not i["reviewed"] and i["removed_at"] is None),
             "error": request.query_params.get("error") == "refresh" and db.get_setting("last_refresh_error"),
@@ -488,8 +507,7 @@ def create_app(
 
     @app.post("/library/refresh")
     def library_refresh(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         try:
             do_refresh()
         except CookieError as exc:
@@ -499,8 +517,7 @@ def create_app(
 
     @app.post("/api/items/{item_id}/sync")
     def api_toggle(request: Request, item_id: str, payload: dict = Body(...)):
-        s = require(request, api=True)
-        require_csrf(request, s, request.headers.get("x-csrf-token"))
+        require_api_write(request)
         enabled = bool(payload.get("enabled"))
         row = db.one("SELECT title, sync_enabled FROM library_items WHERE id = ?", (item_id,))
         if row is None:
@@ -512,16 +529,11 @@ def create_app(
 
     @app.post("/api/items/review-all")
     def api_review_all(request: Request):
-        s = require(request, api=True)
-        require_csrf(request, s, request.headers.get("x-csrf-token"))
+        require_api_write(request)
         db.execute("UPDATE library_items SET reviewed = 1 WHERE reviewed = 0")
         return {"ok": True}
 
     # ------------------------------------------------------------ sync
-
-    def media_folder_problem() -> str | None:
-        from .media import folder_problem
-        return folder_problem(settings.music_dir)
 
     def sync_status() -> dict[str, Any]:
         last = db.one("SELECT * FROM sync_runs WHERE status != 'running' ORDER BY id DESC LIMIT 1")
@@ -538,8 +550,7 @@ def create_app(
 
     @app.post("/sync/now")
     def sync_now(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         started = scheduler.trigger_now()
         return RedirectResponse(f"/?msg={'sync_started' if started else 'sync_busy'}", status_code=303)
 
@@ -572,8 +583,7 @@ def create_app(
 
     @app.post("/tracks/{video_id}/retry")
     def track_retry(request: Request, video_id: str, csrf_token: str = Form(""), back: str = Form("/")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         db.execute("UPDATE tracks SET attempts = 0, status = 'pending', error = NULL WHERE video_id = ? "
                    "AND status = 'failed'", (video_id,))
         target = back if back.startswith(("/items/", "/tracks?")) or back == "/tracks" else "/"
@@ -590,24 +600,22 @@ def create_app(
     @app.post("/removals/decide")
     def removals_decide(request: Request, csrf_token: str = Form(""), action: str = Form(""),
                         ids: list[int] = Form(default_factory=list)):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         if action not in {"delete", "keep"}:
             return RedirectResponse("/removals", status_code=303)
         deleted = 0
         for rid in ids[:5000]:
             if engine.decide_removal(rid, delete=(action == "delete")) == "deleted":
                 deleted += 1
-        if deleted and db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh()
+        if deleted:
+            jellyfin.auto_refresh()
         return RedirectResponse("/removals?msg=removals_done", status_code=303)
 
     @app.post("/settings/sync")
     def settings_sync(request: Request, csrf_token: str = Form(""), interval: str = Form("6"),
                       premium: str = Form(""), max_per_run: str = Form("200"),
                       singles: str = Form(""), incomplete: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         try:
             hours = min(48.0, max(1.0, float(interval)))
             per_run = min(2000, max(1, int(max_per_run)))
@@ -632,15 +640,14 @@ def create_app(
                 msg = "singles_later"
             else:
                 msg = "layout_moved" if moved else "sync_saved"
-                if moved and db.get_setting("jellyfin_auto") != "0":
-                    jellyfin.request_refresh()
+                if moved:
+                    jellyfin.auto_refresh()
         return RedirectResponse(f"/settings?msg={msg}#sync", status_code=303)
 
     @app.post("/settings/lyrics")
     def settings_lyrics(request: Request, csrf_token: str = Form(""), enabled: str = Form(""),
                         plain: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         was_on = engine.lyrics_enabled()
         db.set_setting("lyrics_enabled", "1" if enabled else "0")
         db.set_setting("lyrics_plain", "1" if plain else "0")
@@ -652,10 +659,9 @@ def create_app(
 
     @app.post("/settings/lyrics/retry")
     def settings_lyrics_retry(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         n = engine.retry_missing_lyrics()
-        db.log_event("lyrics", f"Asked to look up lyrics again for {n} song{'s' if n != 1 else ''}")
+        db.log_event("lyrics", f"Asked to look up lyrics again for {plural(n, 'song')}")
         return RedirectResponse("/settings?msg=lyrics_retry#lyrics", status_code=303)
 
     # ------------------------------------------------------------ push notifications
@@ -673,8 +679,7 @@ def create_app(
 
     @app.post("/api/push/subscribe")
     def push_subscribe(request: Request, payload: dict = Body(...)):
-        s = require(request, api=True)
-        require_csrf(request, s, request.headers.get("x-csrf-token"))
+        require_api_write(request)
         label = str(payload.get("label") or _device_label(request.headers.get("user-agent", "")))
         try:
             notifier.subscribe(payload.get("subscription") or {}, label)
@@ -685,30 +690,26 @@ def create_app(
 
     @app.post("/api/push/unsubscribe")
     def push_unsubscribe(request: Request, payload: dict = Body(...)):
-        s = require(request, api=True)
-        require_csrf(request, s, request.headers.get("x-csrf-token"))
+        require_api_write(request)
         notifier.unsubscribe(endpoint=str(payload.get("endpoint") or ""))
         return {"ok": True}
 
     @app.post("/settings/push/remove")
     def push_remove(request: Request, csrf_token: str = Form(""), sub_id: int = Form(0)):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         notifier.unsubscribe(sub_id=sub_id)
         db.log_event("settings", "Removed a device from notifications")
         return RedirectResponse("/settings?msg=push_removed#notifications", status_code=303)
 
     @app.post("/settings/push/test")
     def push_test(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         notifier.send("YTMLS test", "Notifications are working.", "/settings#notifications", tag="ytmls-test")
         return RedirectResponse("/settings?msg=push_test#notifications", status_code=303)
 
     @app.post("/settings/notifications")
     def notify_settings(request: Request, csrf_token: str = Form(""), quiet: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         db.set_setting("notify_quiet_unchanged", "1" if quiet else "0")
         return RedirectResponse("/settings?msg=notify_saved#notifications", status_code=303)
 
@@ -769,57 +770,50 @@ def create_app(
             return track_view(request, video_id, error=f"Couldn't search LRCLIB: {exc}", search=search)
         return track_view(request, video_id, search=search, results=results)
 
+    def lyrics_action(request: Request, video_id: str, action: Callable[[], Any], lookup: str, file: str):
+        """Run a lyrics change for the track page. Returns (result, None) or (None, the page with the error)."""
+        try:
+            return action(), None
+        except SyncBusy:
+            error = SYNC_BUSY
+        except LyricsUnavailable as exc:
+            error = f"{lookup}: {exc}"
+        except ValueError as exc:
+            error = str(exc)
+        except OSError as exc:
+            error = f"{file}: {exc.strerror or exc}"
+        return None, track_view(request, video_id, error=error)
+
     @app.post("/tracks/{video_id}/lyrics/use")
     def track_lyrics_use(request: Request, video_id: str, csrf_token: str = Form(""), lrclib_id: int = Form(0),
                          kind: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
-        try:
-            status = engine.use_lyrics(video_id, lrclib_id, kind)
-        except SyncBusy:
-            return track_view(request, video_id, error="A sync is running. Try again when it finishes.")
-        except LyricsUnavailable as exc:
-            return track_view(request, video_id, error=f"Couldn't fetch those lyrics: {exc}")
-        except ValueError as exc:
-            return track_view(request, video_id, error=str(exc))
-        except OSError as exc:
-            return track_view(request, video_id, error=f"Couldn't save the lyrics file: {exc.strerror or exc}")
-        if db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh()
+        require_form(request, csrf_token)
+        status, page = lyrics_action(request, video_id, lambda: engine.use_lyrics(video_id, lrclib_id, kind),
+                                     "Couldn't fetch those lyrics", "Couldn't save the lyrics file")
+        if page:
+            return page
+        jellyfin.auto_refresh()
         return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_chosen_{status}#lyrics", status_code=303)
 
     @app.post("/tracks/{video_id}/lyrics/remove")
     def track_lyrics_remove(request: Request, video_id: str, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
-        try:
-            engine.clear_lyrics(video_id)
-        except SyncBusy:
-            return track_view(request, video_id, error="A sync is running. Try again when it finishes.")
-        except ValueError as exc:
-            return track_view(request, video_id, error=str(exc))
-        except OSError as exc:
-            return track_view(request, video_id, error=f"Couldn't delete the lyrics file: {exc.strerror or exc}")
-        if db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh()
+        require_form(request, csrf_token)
+        _, page = lyrics_action(request, video_id, lambda: engine.clear_lyrics(video_id),
+                                "Couldn't reach LRCLIB", "Couldn't delete the lyrics file")
+        if page:
+            return page
+        jellyfin.auto_refresh()
         return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_removed#lyrics", status_code=303)
 
     @app.post("/tracks/{video_id}/lyrics")
     def track_lyrics(request: Request, video_id: str, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
-        try:
-            status = engine.refetch_lyrics(video_id)
-        except SyncBusy:
-            return track_view(request, video_id, error="A sync is running. Try again when it finishes.")
-        except ValueError as exc:
-            return track_view(request, video_id, error=str(exc))
-        except LyricsUnavailable as exc:
-            return track_view(request, video_id, error=f"Couldn't look up lyrics: {exc}")
-        except OSError as exc:
-            return track_view(request, video_id, error=f"Couldn't save the lyrics file: {exc.strerror or exc}")
-        if status in ("synced", "plain") and db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh()
+        require_form(request, csrf_token)
+        status, page = lyrics_action(request, video_id, lambda: engine.refetch_lyrics(video_id),
+                                     "Couldn't look up lyrics", "Couldn't save the lyrics file")
+        if page:
+            return page
+        if status in ("synced", "plain"):
+            jellyfin.auto_refresh()
         return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_{status}", status_code=303)
 
     @app.post("/tracks/{video_id}")
@@ -828,18 +822,16 @@ def create_app(
         form = await request.form()
         require_csrf(request, s, str(form.get("csrf_token") or ""))
         raw = {k: str(form.get(k) or "") for k in ("title", "artists", "album", "album_artist", "track_number", "year")}
-        upload = form.get("cover")
-        cover = await upload.read(10 * 1024 * 1024 + 1) if getattr(upload, "filename", None) else None
+        cover = await cover_upload(form)
         reset = form.get("reset_cover") == "1"
-        from starlette.concurrency import run_in_threadpool
         try:
             result = await run_in_threadpool(editor.edit_track, video_id, raw, cover, reset)
         except EditError as exc:
             return track_page(request, video_id, error=str(exc))
         except SyncBusy:
-            return track_page(request, video_id, error="A sync is running. Try again when it finishes.")
-        if result.changed and db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh()
+            return track_page(request, video_id, error=SYNC_BUSY)
+        if result.changed:
+            jellyfin.auto_refresh()
         msg = "track_saved" if result.changed else "nothing_changed"
         return RedirectResponse(f"/tracks/{quote(video_id)}?msg={msg}", status_code=303)
 
@@ -849,18 +841,16 @@ def create_app(
         form = await request.form()
         require_csrf(request, s, str(form.get("csrf_token") or ""))
         raw = {k: str(form.get(k) or "") for k in ("album", "album_artist", "year")}
-        upload = form.get("cover")
-        cover = await upload.read(10 * 1024 * 1024 + 1) if getattr(upload, "filename", None) else None
-        from starlette.concurrency import run_in_threadpool
+        cover = await cover_upload(form)
         target = f"/items/{quote(item_id)}"
         try:
             changed = await run_in_threadpool(editor.edit_album, item_id, raw, cover)
         except (EditError, SyncBusy) as exc:
             db.set_setting("last_edit_error", str(exc) if isinstance(exc, EditError)
-                           else "A sync is running. Try again when it finishes.")
+                           else SYNC_BUSY)
             return RedirectResponse(f"{target}?error=edit", status_code=303)
-        if changed and db.get_setting("jellyfin_auto") != "0":
-            jellyfin.request_refresh()
+        if changed:
+            jellyfin.auto_refresh()
         return RedirectResponse(f"{target}?msg={'album_saved' if changed else 'nothing_changed'}", status_code=303)
 
     @app.get("/covers/{video_id}")
@@ -874,11 +864,9 @@ def create_app(
             except OSError:
                 data = None
         if data is None and t and t["file_path"] and t["status"] == "downloaded":
-            from .media import ensure_inside, read_cover
-            got = read_cover(ensure_inside(settings.music_dir, Path(t["file_path"])))
+            got = media.read_cover(media.ensure_inside(settings.music_dir, Path(t["file_path"])))
             data = got[0] if got else None
-        from .media import sniff_image
-        mime = sniff_image(data) if data else None
+        mime = media.sniff_image(data) if data else None
         if not mime:
             return Response(status_code=404)
         return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=60"})
@@ -888,8 +876,7 @@ def create_app(
     @app.post("/settings/jellyfin")
     def jellyfin_save(request: Request, csrf_token: str = Form(""), url: str = Form(""), api_key: str = Form(""),
                       auto: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         try:
             jellyfin.save(url, api_key.strip() or None)
             if not db.get_setting("jellyfin_key_enc"):
@@ -903,15 +890,13 @@ def create_app(
 
     @app.post("/settings/jellyfin/refresh")
     def jellyfin_refresh(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         jellyfin.refresh_now()
         return RedirectResponse("/settings?msg=jellyfin_refresh#jellyfin", status_code=303)
 
     @app.post("/settings/jellyfin/remove")
     def jellyfin_remove(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         jellyfin.clear()
         db.log_event("settings", "Disconnected Jellyfin")
         return RedirectResponse("/settings?msg=jellyfin_removed#jellyfin", status_code=303)
@@ -971,26 +956,30 @@ def create_app(
 
     def settings_ctx(request: Request, s: Session, **extra) -> dict[str, Any]:
         row = user_row(s.user_id)
-        expiry = db.get_setting("ytm_cookies_expiry")
+        cfg = db.all_settings()
+
+        def ts(key: str) -> float | None:
+            return float(cfg.get(key) or 0) or None
+
         ctx = {
             "s": s, "csrf": s.csrf_token, "user": row,
-            "has_cookies": db.get_setting("ytm_cookies_enc") is not None,
-            "cookies_saved_at": float(db.get_setting("ytm_cookies_saved_at") or 0) or None,
-            "cookies_expiry": float(expiry) if expiry else None,
-            "ytm_status": db.get_setting("ytm_status"),
-            "cookies_refreshed_at": float(db.get_setting("ytm_cookies_refreshed_at") or 0) or None,
-            "ytm_last_check": float(db.get_setting("ytm_last_check") or 0) or None,
-            "ytm_last_error": db.get_setting("ytm_last_error"),
-            "ytm_fail_streak": int(db.get_setting("ytm_fail_streak") or 0),
+            "has_cookies": "ytm_cookies_enc" in cfg,
+            "cookies_saved_at": ts("ytm_cookies_saved_at"),
+            "cookies_expiry": ts("ytm_cookies_expiry"),
+            "ytm_status": cfg.get("ytm_status"),
+            "cookies_refreshed_at": ts("ytm_cookies_refreshed_at"),
+            "ytm_last_check": ts("ytm_last_check"),
+            "ytm_last_error": cfg.get("ytm_last_error"),
+            "ytm_fail_streak": int(cfg.get("ytm_fail_streak") or 0),
             "other_sessions": sessions.count_for_user(s.user_id) - 1,
-            "sync": {k: get_option(db, k) for k in DEFAULTS},
+            "sync": {k: cfg.get(k, v) for k, v in DEFAULTS.items()},
             "lyrics_counts": engine.lyrics_counts(),
             "push_subs": notifier.subscriptions(),
-            "notify_quiet": db.get_setting("notify_quiet_unchanged") == "1",
-            "jellyfin_url": db.get_setting("jellyfin_url"),
-            "jellyfin_has_key": db.get_setting("jellyfin_key_enc") is not None,
-            "jellyfin_auto": db.get_setting("jellyfin_auto") != "0",
-            "jellyfin_last": json.loads(db.get_setting("jellyfin_last_refresh") or "null"),
+            "notify_quiet": cfg.get("notify_quiet_unchanged") == "1",
+            "jellyfin_url": cfg.get("jellyfin_url"),
+            "jellyfin_has_key": "jellyfin_key_enc" in cfg,
+            "jellyfin_auto": cfg.get("jellyfin_auto") != "0",
+            "jellyfin_last": json.loads(cfg.get("jellyfin_last_refresh") or "null"),
             "checklist": security_checklist(request, row),
         }
         ctx.update(extra)
@@ -1008,8 +997,7 @@ def create_app(
         cookies_text: str = Form(""),
         cookies_file: UploadFile | None = File(None),
     ):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         text = cookies_text
         if cookies_file is not None and cookies_file.filename:
             raw = await cookies_file.read(MAX_COOKIE_UPLOAD + 1)
@@ -1022,7 +1010,6 @@ def create_app(
             return render(request, "settings.html", settings_ctx(request, s, yt_error=str(exc)), 400)
 
         previous = cookie_store.replace(parsed.netscape)
-        from starlette.concurrency import run_in_threadpool
         try:
             await run_in_threadpool(do_refresh, True)
         except CookieError as exc:
@@ -1034,8 +1021,7 @@ def create_app(
 
     @app.post("/settings/youtube/remove")
     def settings_youtube_remove(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        require_form(request, csrf_token)
         cookie_store.clear()
         db.log_event("security", "YouTube Music cookies removed")
         return RedirectResponse("/settings?msg=cookies_removed", status_code=303)
@@ -1048,8 +1034,7 @@ def create_app(
         new: str = Form(""),
         confirm: str = Form(""),
     ):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         row = user_row(s.user_id)
         if not security.verify_password(row["password_hash"], current[:1024]):
             return render(request, "settings.html", settings_ctx(request, s, pw_error="Current password is incorrect."), 400)
@@ -1062,28 +1047,22 @@ def create_app(
 
     @app.post("/settings/2fa/start")
     def settings_2fa_start(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         secret = security.new_totp_secret()
         db.set_setting(f"totp_pending_{s.user_id}", vault.encrypt(secret))
-        uri = security.totp_uri(secret, s.username)
-        qr = segno.make(uri, error="m").svg_inline(scale=5, dark="#111", light="#fff")
-        return render(request, "settings.html", settings_ctx(request, s, totp_setup={"secret": secret, "qr": qr}))
+        return render(request, "settings.html", settings_ctx(request, s, totp_setup=totp_setup(secret, s.username)))
 
     @app.post("/settings/2fa/confirm")
     def settings_2fa_confirm(request: Request, csrf_token: str = Form(""), code: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         enc = db.get_setting(f"totp_pending_{s.user_id}")
         if not enc:
             return RedirectResponse("/settings", status_code=303)
         secret = vault.decrypt(enc)
         step = security.verify_totp(secret, code, 0)
         if step is None:
-            uri = security.totp_uri(secret, s.username)
-            qr = segno.make(uri, error="m").svg_inline(scale=5, dark="#111", light="#fff")
-            return render(request, "settings.html", settings_ctx(
-                request, s, totp_setup={"secret": secret, "qr": qr, "error": "That code didn't work. Try the next one."}), 400)
+            return render(request, "settings.html", settings_ctx(request, s, totp_setup=totp_setup(
+                secret, s.username, error="That code didn't work. Try the next one.")), 400)
         db.execute(
             "UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?",
             (enc, step, s.user_id),
@@ -1095,8 +1074,7 @@ def create_app(
     @app.post("/settings/2fa/disable")
     def settings_2fa_disable(request: Request, csrf_token: str = Form(""), password: str = Form(""),
                              code: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         row = user_row(s.user_id)
         ok = security.verify_password(row["password_hash"], password[:1024])
         step = ok and row["totp_enabled"] and security.verify_totp(
@@ -1111,8 +1089,7 @@ def create_app(
 
     @app.post("/settings/sessions/revoke")
     def settings_revoke(request: Request, csrf_token: str = Form("")):
-        s = require(request)
-        require_csrf(request, s, csrf_token)
+        s = require_form(request, csrf_token)
         sessions.delete_all_for_user(s.user_id, except_hash=s.token_hash)
         db.log_event("security", "Signed out all other sessions")
         return RedirectResponse("/settings?msg=sessions_revoked", status_code=303)
@@ -1133,8 +1110,7 @@ def _ago(ts: float | None) -> str:
     delta = max(0, time.time() - ts)
     for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
         if delta >= size:
-            n = int(delta // size)
-            return f"{n} {unit}{'s' if n != 1 else ''} ago"
+            return f"{plural(int(delta // size), unit)} ago"
     return "just now"
 
 
@@ -1175,25 +1151,14 @@ def _event_view(row) -> dict[str, Any]:
         return view
     if row["kind"] == "sync" and isinstance(data, dict):
         summ = SyncSummary.from_json(raw)
-        if summ:
-            sections = []
-            for title, tracks in summ.tracks_new.items():
-                sections.append((f"New in {title}", tracks))
-            for title, tracks in summ.tracks_dropped.items():
-                sections.append((f"No longer in {title}", tracks))
-            if summ.downloaded_titles:
-                sections.append(("Downloaded", summ.downloaded_titles))
-            if summ.library_new:
-                sections.append(("New in your library", summ.library_new))
-            if summ.library_gone:
-                sections.append(("Left your library", summ.library_gone))
-            if summ.removals_queued:
-                sections.append(("Waiting for your OK to remove", summ.removals_queued))
-            if summ.failed:
-                sections.append(("Failed downloads", summ.failed))
-            if summ.errors:
-                sections.append(("Errors", summ.errors))
-            view["sections"] = sections
+        view["sections"] = [
+            *((f"New in {title}", tracks) for title, tracks in summ.tracks_new.items()),
+            *((f"No longer in {title}", tracks) for title, tracks in summ.tracks_dropped.items()),
+            *((label, items) for label, items in (
+                ("Downloaded", summ.downloaded_titles), ("New in your library", summ.library_new),
+                ("Left your library", summ.library_gone), ("Waiting for your OK to remove", summ.removals_queued),
+                ("Failed downloads", summ.failed), ("Errors", summ.errors)) if items),
+        ]
     elif isinstance(data, list):
         view["sections"] = [("Items", [str(x) for x in data])]
     elif isinstance(data, dict):

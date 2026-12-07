@@ -214,6 +214,9 @@ class Database:
         row = self.one("SELECT value FROM settings WHERE key = ?", (key,))
         return row["value"] if row else None
 
+    def all_settings(self) -> dict[str, str]:
+        return {r["key"]: r["value"] for r in self.all("SELECT key, value FROM settings")}
+
     def set_setting(self, key: str, value: str | None) -> None:
         if value is None:
             self.execute("DELETE FROM settings WHERE key = ?", (key,))

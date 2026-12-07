@@ -18,7 +18,6 @@ from . import media
 from .db import Database
 from .sync import TAGS_REV, SyncEngine, parse_names
 
-MAX_COVER_BYTES = 10 * 1024 * 1024  # keep in step with main.MAX_COVER_UPLOAD
 FIELDS = ("title", "artists", "album", "album_artist", "track_number", "year")
 LIMITS = {"title": 300, "artists": 300, "album": 300, "album_artist": 300, "year": 10}
 # Artist fields are typed as a list split by ";" and stored both ways: the display
@@ -72,7 +71,7 @@ def clean_fields(raw: dict[str, str], only: tuple[str, ...] = FIELDS) -> dict[st
 def check_cover(data: bytes | None) -> str | None:
     if not data:
         return None
-    if len(data) > MAX_COVER_BYTES:
+    if len(data) > media.MAX_COVER_BYTES:
         raise EditError("Cover image must be 10 MB or smaller.")
     mime = media.sniff_image(data)
     if not mime:
