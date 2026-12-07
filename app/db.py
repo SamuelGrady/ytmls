@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 MIGRATIONS: list[str] = [
@@ -185,6 +186,10 @@ class Database:
         with self._lock:
             return self._conn.execute(sql, params)
 
+    def executemany(self, sql: str, rows: list) -> None:
+        with self._lock:
+            self._conn.executemany(sql, rows)
+
     def one(self, sql: str, params: tuple | dict = ()) -> sqlite3.Row | None:
         with self._lock:
             return self._conn.execute(sql, params).fetchone()
@@ -193,8 +198,16 @@ class Database:
         with self._lock:
             return self._conn.execute(sql, params).fetchall()
 
+    @contextmanager
     def transaction(self):
-        return _Transaction(self)
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                yield self
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
 
     # settings helpers
     def get_setting(self, key: str) -> str | None:
@@ -220,18 +233,3 @@ class Database:
     def close(self) -> None:
         self._conn.close()
 
-
-class _Transaction:
-    def __init__(self, db: Database):
-        self.db = db
-
-    def __enter__(self) -> Database:
-        self.db._lock.acquire()
-        self.db._conn.execute("BEGIN")
-        return self.db
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        try:
-            self.db._conn.execute("ROLLBACK" if exc_type else "COMMIT")
-        finally:
-            self.db._lock.release()
