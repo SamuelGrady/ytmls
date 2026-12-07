@@ -78,7 +78,7 @@ Push notifications need HTTPS, so turn them on while using your Cloudflare Tunne
 
 ## Editing metadata
 
-- **Tracks** lists every downloaded song, with search. Open one to change its title, artists, album, album artist, track number, year or cover art (JPEG or PNG). Separate several artists with `;` (a comma stays part of a name, as in Tyler, The Creator).
+- **Tracks** lists every song YTMLS knows about, with search and filters for status (downloaded, waiting, failed, removal waiting, kept), artist, album, the album or playlist it came from, release type, lyrics, file format and your edits. Sort by any column; filters live in the URL, so a filtered view can be bookmarked. Click an artist, album, lyrics badge or format in a row to filter by it. Open a song to change its title, artists, album, album artist, track number, year or cover art (JPEG or PNG). Separate several artists with `;` (a comma stays part of a name, as in Tyler, The Creator).
 - Saving rewrites the file's tags. If the album artist, album, track number or title changed, it also renames or moves the file to match, and updates every playlist file that includes it.
 - On a synced album's page, **Edit album details** changes the album name, album artist, year or cover for every track at once. Use it to fix albums Jellyfin splits or groups wrongly.
 - Edited tracks are marked **edited**, and later syncs never overwrite your changes.
