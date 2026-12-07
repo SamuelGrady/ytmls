@@ -74,6 +74,29 @@
   </form>
 </section>
 
+<section class="card" id="lyrics">
+  <h2>Lyrics</h2>
+  <p class="muted small">Optional. YTMLS can look up each song on <a href="https://lrclib.net" rel="noopener noreferrer" target="_blank">LRCLIB</a>, a free lyrics database, and save what it finds next to the song: <code>Song.lrc</code> for synced lyrics that scroll along as the song plays, or <code>Song.txt</code> for plain text. Jellyfin 10.9 and later shows both. Synced lyrics are always preferred.</p>
+  <p class="muted small">The lookup uses what YTMLS knows and Jellyfin doesn't: the song's real album even when it's filed loose as a single, every artist on their own, and the exact length. Songs you already have are filled in over the next few syncs, a few hundred per run, at about one request a second. Songs with nothing on LRCLIB are checked again after 30 days. A lyrics file that YTMLS didn't write is never replaced.</p>
+  <form method="post" action="/settings/lyrics" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label class="checkbox"><input type="checkbox" name="enabled" value="1" {% if sync.lyrics_enabled == '1' %}checked{% endif %}>
+      Download lyrics from LRCLIB</label>
+    <label class="checkbox"><input type="checkbox" name="plain" value="1" {% if sync.lyrics_plain == '1' %}checked{% endif %}>
+      Save plain lyrics when there are no synced ones</label>
+    <button class="primary">Save</button>
+  </form>
+  {% if sync.lyrics_enabled == '1' %}
+  {% set c = lyrics_counts %}
+  <p class="small spaced-sm">Synced: {{ c.get('synced', 0) }} · Plain: {{ c.get('plain', 0) }} · Instrumental: {{ c.get('instrumental', 0) }} · Nothing found: {{ c.get('missing', 0) }}{% if c.get('own') %} · Own lyrics files: {{ c.own }}{% endif %}{% if c.get('error') %} · Lookup failed: {{ c.error }}{% endif %} · Not looked up yet: {{ c.get('unchecked', 0) }}</p>
+  {% if c.get('missing') or c.get('error') %}
+  <form method="post" action="/settings/lyrics/retry" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Look again for songs without lyrics</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+
 <section class="card" id="notifications">
   <h2>Notifications</h2>
   <p class="muted small">You'll get a browser notification when something new shows up in your library (so you can decide whether to sync it), after every sync with a short summary, and when a sync fails.</p>

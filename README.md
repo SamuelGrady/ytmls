@@ -84,6 +84,24 @@ Push notifications need HTTPS, so turn them on while using your Cloudflare Tunne
 - Edited tracks are marked **edited**, and later syncs never overwrite your changes.
 - Edits wait if a sync is running.
 
+## Lyrics (optional)
+
+Turn on **Settings → Lyrics → Download lyrics from LRCLIB** and YTMLS looks every downloaded song up on [LRCLIB](https://lrclib.net), a free, community-run lyrics database, and saves what it finds next to the song with the same name:
+
+- `01 - Song.lrc` for **synced** lyrics, which scroll along as the song plays. These are always preferred.
+- `01 - Song.txt` for plain lyrics, when LRCLIB has no synced ones. Untick **Save plain lyrics when there are no synced ones** if you only want synced lyrics.
+
+Jellyfin 10.9 and later shows both kinds. YTMLS writes sidecar files rather than lyrics inside the tags, because Jellyfin doesn't reliably read lyrics embedded in `.opus` files.
+
+**Why it matches better than a Jellyfin lyrics plugin:** YTMLS asks LRCLIB with what YouTube Music knows, not just what's in the file. That includes the song's real album even when the file has no album tag (singles and incomplete albums filed loose), each artist on their own, and the exact length. Songs with no album at all, like music videos, are looked up without one, and "(feat. X)" or "(Official Video)" is dropped from the title when searching. A search result only counts when the title matches, one of the song's artists matches, and the length is within 3 seconds, so a remix or live version isn't picked by mistake.
+
+- **Existing songs** are filled in over the next few syncs: up to 300 lookups per run, newest downloads first, at about one request a second. A sync's summary counts the lyrics it added.
+- **Nothing found:** LRCLIB keeps growing, so songs without lyrics are asked about again after 30 days. **Look again for songs without lyrics** in Settings does it at the next sync.
+- **Your own lyrics files are never touched.** If a song already has a `.lrc`, `.elrc` or `.txt` next to it that YTMLS didn't write, it's left alone.
+- **Lyrics follow the song:** when a song moves (singles setting, metadata edits), its lyrics move with it, and deleting a song deletes its lyrics.
+- **Wrong lyrics?** On a track's page, fix the title or artists if needed and press **Find lyrics again**. The page also shows the saved lyrics.
+- If LRCLIB is busy or unreachable, YTMLS stops for that run and tries again later. Lyrics problems never make a sync fail.
+
 ## Jellyfin rescan (optional)
 
 In **Settings → Jellyfin**, enter Jellyfin's address as the container sees it, for example `http://jellyfin:8096` when both are on the same Docker network. Then add an API key from Jellyfin's Dashboard → API Keys. YTMLS tests the connection when you save. Afterwards it asks Jellyfin to rescan shortly after a sync downloads something, after you confirm deletions, and after metadata edits. Bursts of changes are combined into one rescan.

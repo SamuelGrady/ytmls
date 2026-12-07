@@ -150,6 +150,14 @@ MIGRATIONS: list[str] = [
     ALTER TABLE tracks ADD COLUMN album_artist_names TEXT;  -- JSON list, NULL until known
     ALTER TABLE tracks ADD COLUMN tags_rev INTEGER NOT NULL DEFAULT 0;  -- tag layout the file was written with
     """,
+    # 7: lyrics from LRCLIB, saved as Song.lrc / Song.txt next to the song
+    """
+    -- NULL: not looked up yet | synced / plain: YTMLS wrote Song.lrc / Song.txt |
+    -- instrumental | missing: LRCLIB has nothing | own: a lyrics file was already there |
+    -- error: LRCLIB couldn't be reached
+    ALTER TABLE tracks ADD COLUMN lyrics_status TEXT;
+    ALTER TABLE tracks ADD COLUMN lyrics_checked_at REAL;
+    """,
 ]
 
 

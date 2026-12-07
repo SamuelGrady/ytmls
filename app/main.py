@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import security
+from . import media, security
 from .config import Settings, load_settings
 from .db import Database
 from .downloader import Downloader, YtDlpDownloader
@@ -26,7 +26,8 @@ from .library import refresh_library
 from .notify import Notifier
 from .editor import EditError, MetadataEditor
 from .jellyfin import Jellyfin, JellyfinError
-from .sync import DEFAULTS, Scheduler, SyncBusy, SyncEngine, SyncSummary, get_option, parse_names
+from .lyrics import LrclibClient, LyricsUnavailable
+from .sync import DEFAULTS, LYRICS_LABELS, Scheduler, SyncBusy, SyncEngine, SyncSummary, get_option, parse_names
 from .security import LoginThrottle, Session, SessionStore, Vault
 from .ytauth import CookieStore
 from .ytm import CookieError, LibrarySource, ReadOnlyYTMusic, parse_cookies
@@ -63,6 +64,14 @@ MESSAGES = {
     "push_test": "Test notification sent to every subscribed device.",
     "push_removed": "Device removed.",
     "notify_saved": "Notification settings saved.",
+    "lyrics_saved": "Lyrics settings saved.",
+    "lyrics_on": "Lyrics settings saved. The next sync starts looking up lyrics, a few hundred songs per run.",
+    "lyrics_retry": "Songs without lyrics will be looked up again on the next sync.",
+    "lyrics_synced": "Found synced lyrics and saved them next to the song.",
+    "lyrics_plain": "Found plain lyrics (no synced ones) and saved them next to the song.",
+    "lyrics_instrumental": "LRCLIB lists this song as instrumental.",
+    "lyrics_missing": "LRCLIB has no lyrics for this song yet.",
+    "lyrics_own": "This song already has a lyrics file that YTMLS didn't write, so it was left alone.",
 }
 
 CSP = (
@@ -102,6 +111,7 @@ def create_app(
     downloader: Downloader | None = None,
     start_scheduler: bool = True,
     push_sender: Callable[..., Any] | None = None,
+    lyrics_client: LrclibClient | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -121,7 +131,7 @@ def create_app(
     cookie_store = CookieStore(db, vault)
     engine = SyncEngine(
         db, settings.music_dir, settings.data_dir / "tmp", cookie_store, ytm_factory,
-        downloader or YtDlpDownloader(),
+        downloader or YtDlpDownloader(), lyrics_client=lyrics_client,
     )
     scheduler = Scheduler(engine, db)
     notifier = Notifier(db, vault, settings.vapid_subject, sender=push_sender, background=push_sender is None)
@@ -131,7 +141,7 @@ def create_app(
     editor = MetadataEditor(db, engine, settings.music_dir)
 
     def after_sync(status: str, summary: SyncSummary, error: str | None) -> None:
-        if (summary.downloaded or summary.relocated or summary.retagged) and db.get_setting("jellyfin_auto") != "0":
+        if (summary.downloaded or summary.relocated or summary.retagged or summary.lyrics_added) and db.get_setting("jellyfin_auto") != "0":
             jellyfin.request_refresh(delay=5)
         notifier.new_library_items(summary.library_new)
         notifier.sync_finished(status, summary.headline(), summary.detail_lines(include_library=False),
@@ -617,6 +627,28 @@ def create_app(
                     jellyfin.request_refresh()
         return RedirectResponse(f"/settings?msg={msg}#sync", status_code=303)
 
+    @app.post("/settings/lyrics")
+    def settings_lyrics(request: Request, csrf_token: str = Form(""), enabled: str = Form(""),
+                        plain: str = Form("")):
+        s = require(request)
+        require_csrf(request, s, csrf_token)
+        was_on = engine.lyrics_enabled()
+        db.set_setting("lyrics_enabled", "1" if enabled else "0")
+        db.set_setting("lyrics_plain", "1" if plain else "0")
+        db.log_event("settings", f"Lyrics from LRCLIB {'on' if enabled else 'off'}"
+                                 + (f", plain lyrics {'saved' if plain else 'skipped'} when there are no synced ones"
+                                    if enabled else ""))
+        return RedirectResponse(f"/settings?msg={'lyrics_on' if enabled and not was_on else 'lyrics_saved'}#lyrics",
+                                status_code=303)
+
+    @app.post("/settings/lyrics/retry")
+    def settings_lyrics_retry(request: Request, csrf_token: str = Form("")):
+        s = require(request)
+        require_csrf(request, s, csrf_token)
+        n = engine.retry_missing_lyrics()
+        db.log_event("lyrics", f"Asked to look up lyrics again for {n} song{'s' if n != 1 else ''}")
+        return RedirectResponse("/settings?msg=lyrics_retry#lyrics", status_code=303)
+
     # ------------------------------------------------------------ push notifications
 
     @app.get("/sw.js")
@@ -697,8 +729,38 @@ def create_app(
             return Response("Not found", status_code=404)
         items = db.all("SELECT li.id, li.title, li.kind FROM item_tracks it JOIN library_items li ON li.id = it.item_id "
                        "WHERE it.video_id = ? AND it.removed_at IS NULL", (video_id,))
+        lyrics_text = None
+        if t["file_path"] and t["lyrics_status"] in ("synced", "plain", "own"):
+            try:
+                audio = media.ensure_inside(settings.music_dir, Path(t["file_path"]))
+                side = next(iter(media.lyric_sidecars(audio)), None)
+                lyrics_text = side.read_text(encoding="utf-8", errors="replace")[:20000] if side else None
+            except (OSError, ValueError):
+                lyrics_text = None
         return render(request, "track.html", {"s": s, "csrf": s.csrf_token, "t": t, "items": items,
-                                              "error": error, "back": request.query_params.get("back")})
+                                              "error": error, "back": request.query_params.get("back"),
+                                              "lyrics_on": engine.lyrics_enabled(),
+                                              "lyrics_label": LYRICS_LABELS.get(t["lyrics_status"] or "",
+                                                                                "not looked up yet"),
+                                              "lyrics_text": lyrics_text})
+
+    @app.post("/tracks/{video_id}/lyrics")
+    def track_lyrics(request: Request, video_id: str, csrf_token: str = Form("")):
+        s = require(request)
+        require_csrf(request, s, csrf_token)
+        try:
+            status = engine.refetch_lyrics(video_id)
+        except SyncBusy:
+            return track_page(request, video_id, error="A sync is running. Try again when it finishes.")
+        except ValueError as exc:
+            return track_page(request, video_id, error=str(exc))
+        except LyricsUnavailable as exc:
+            return track_page(request, video_id, error=f"Couldn't look up lyrics: {exc}")
+        except OSError as exc:
+            return track_page(request, video_id, error=f"Couldn't save the lyrics file: {exc.strerror or exc}")
+        if status in ("synced", "plain") and db.get_setting("jellyfin_auto") != "0":
+            jellyfin.request_refresh()
+        return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_{status}", status_code=303)
 
     @app.post("/tracks/{video_id}")
     async def track_save(request: Request, video_id: str):
@@ -864,6 +926,7 @@ def create_app(
             "ytm_fail_streak": int(db.get_setting("ytm_fail_streak") or 0),
             "other_sessions": sessions.count_for_user(s.user_id) - 1,
             "sync": {k: get_option(db, k) for k in DEFAULTS},
+            "lyrics_counts": engine.lyrics_counts(),
             "push_subs": notifier.subscriptions(),
             "notify_quiet": db.get_setting("notify_quiet_unchanged") == "1",
             "jellyfin_url": db.get_setting("jellyfin_url"),
