@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import lyrics as lyrics_mod
 from . import media
 from .db import Database
 from .downloader import Downloader, produce_track
@@ -41,6 +42,19 @@ DEFAULTS = {
     "download_delay_seconds": "3",
     "singles_loose": "0",
     "incomplete_loose": "0",
+    "lyrics_enabled": "0",
+    "lyrics_plain": "1",
+    "max_lyrics_per_run": "300",
+}
+
+# Songs LRCLIB had nothing for are looked up again after this long, since people
+# keep adding lyrics there. A lookup that failed (LRCLIB unreachable) is retried sooner.
+LYRICS_RECHECK_SECONDS = 30 * 86400
+LYRICS_ERROR_RETRY_SECONDS = 86400
+LYRICS_MAX_UNAVAILABLE = 3
+LYRICS_LABELS = {
+    "synced": "synced lyrics", "plain": "plain lyrics", "instrumental": "instrumental",
+    "missing": "nothing on LRCLIB yet", "own": "has its own lyrics file", "error": "LRCLIB couldn't be reached",
 }
 
 # Release types that "Keep singles out of Albums" stores loose in the artist folder.
@@ -90,6 +104,8 @@ class SyncSummary:
     removals_cancelled: int = 0
     relocated: int = 0
     retagged: int = 0
+    lyrics_added: int = 0
+    lyrics_pending: int = 0
     playlists_written: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -130,6 +146,8 @@ class SyncSummary:
             parts.append(f"{self.relocated} moved")
         if self.retagged:
             parts.append(f"{self.retagged} retagged")
+        if self.lyrics_added:
+            parts.append(f"lyrics for {self.lyrics_added}")
         if self.deferred:
             parts.append(f"{self.deferred} left for next run")
         if self.removals_queued:
@@ -169,6 +187,7 @@ class SyncEngine:
         source_factory: Callable[[str], LibrarySource],
         downloader: Downloader,
         sleep: Callable[[float], None] = time.sleep,
+        lyrics_client: lyrics_mod.LrclibClient | None = None,
     ):
         self.db = db
         self.music_dir = music_dir
@@ -177,6 +196,7 @@ class SyncEngine:
         self.source_factory = source_factory
         self.downloader = downloader
         self.sleep = sleep
+        self.lyrics_client = lyrics_client or lyrics_mod.LrclibClient()
         self.covers_dir = tmp_root.parent / "covers"
         self._lock = threading.Lock()
         self.progress: dict[str, Any] = {}
@@ -235,6 +255,7 @@ class SyncEngine:
             self._download_missing(latest, gen, summary)
             self._queue_removals(summary)
             self._write_playlists(summary)
+            self._fetch_lyrics(summary)
             if summary.failed or summary.errors:
                 status = "partial"
         except Exception as exc:  # recorded on the run; never crash the scheduler
@@ -808,6 +829,140 @@ class SyncEngine:
             self.db.log_event("download", f"Downloaded {summary.downloaded} tracks")
         if summary.failed:
             self.db.log_event("download", f"{len(summary.failed)} downloads failed", json.dumps(summary.failed))
+
+    # ------------------------------------------------------------ lyrics
+
+    def lyrics_enabled(self) -> bool:
+        return get_option(self.db, "lyrics_enabled") == "1"
+
+    @staticmethod
+    def lyrics_query(t: Any) -> tuple[str, list[str], str | None, int | None]:
+        """What to ask LRCLIB for: title, each artist, the real album and the length.
+
+        The album comes from YouTube Music even when the song is filed loose with no
+        album tag (singles, incomplete albums), which Jellyfin can't know. Songs with
+        no album at all (music videos) are looked up without one.
+        """
+        names = parse_names(t["artist_names"]) or ([t["artists"]] if t["artists"] else []) or parse_names(
+            t["album_artist_names"]) or ([t["album_artist"]] if t["album_artist"] else [])
+        album = t["album"] if t["album"] and t["release_type"] != "none" else None
+        return t["title"], names, album, t["duration"]
+
+    def _lyrics_for_track(self, t: Any, replace: bool = False) -> str:
+        """Look up one downloaded song and save what LRCLIB has. Returns its lyrics status.
+
+        A lyrics file YTMLS didn't write is never touched. ``replace`` (the track
+        page's "Find lyrics again") keeps the current file when nothing better turns up.
+        Raises LyricsUnavailable when LRCLIB can't be reached.
+        """
+        audio_rel = Path(t["file_path"])
+        audio = media.ensure_inside(self.music_dir, audio_rel)
+        ours = t["lyrics_status"] if t["lyrics_status"] in media.LYRIC_FILE else None
+        own_suffix = media.LYRIC_FILE.get(ours or "")
+        if any(p.suffix != own_suffix for p in media.lyric_sidecars(audio)):
+            status = "own"
+        else:
+            found = lyrics_mod.find_lyrics(self.lyrics_client, *self.lyrics_query(t),
+                                           allow_plain=get_option(self.db, "lyrics_plain") == "1")
+            if found is None:
+                status = ours if (ours and replace) else "missing"
+                if status == "missing":
+                    media.remove_lyrics(self.music_dir, audio_rel, ours)
+            elif found.kind == lyrics_mod.INSTRUMENTAL:
+                media.remove_lyrics(self.music_dir, audio_rel, ours)
+                status = lyrics_mod.INSTRUMENTAL
+            else:
+                if ours and ours != found.kind:
+                    media.remove_lyrics(self.music_dir, audio_rel, ours)
+                media.write_lyrics(self.music_dir, audio_rel, found.kind, found.text)
+                status = found.kind
+        self.db.execute("UPDATE tracks SET lyrics_status = ?, lyrics_checked_at = ? WHERE video_id = ?",
+                        (status, time.time(), t["video_id"]))
+        return status
+
+    def _lyrics_attempt(self, t: Any, replace: bool = False) -> str:
+        """One lookup, waiting and trying once more if LRCLIB asks us to slow down."""
+        try:
+            return self._lyrics_for_track(t, replace)
+        except lyrics_mod.RateLimited as exc:
+            self.sleep(exc.retry_after)
+            return self._lyrics_for_track(t, replace)
+
+    def _mark_lyrics_error(self, video_id: str) -> None:
+        self.db.execute("UPDATE tracks SET lyrics_status = 'error', lyrics_checked_at = ? "
+                        "WHERE video_id = ? AND (lyrics_status IS NULL OR lyrics_status IN ('missing', 'own', 'error'))",
+                        (time.time(), video_id))
+
+    def _fetch_lyrics(self, summary: SyncSummary) -> None:
+        """Find lyrics for songs that don't have any yet, a limited number per run.
+
+        Newly downloaded songs come first; songs downloaded before lyrics were turned
+        on are filled in over the next runs. Songs LRCLIB had nothing for are asked
+        about again after 30 days.
+        """
+        if not self.lyrics_enabled():
+            return
+        now = time.time()
+        pending_removal = {r["ref"] for r in self.db.all(
+            "SELECT ref FROM removals WHERE decision IS NULL AND kind = 'track'")}
+        todo = [r for r in self.db.all(
+            "SELECT * FROM tracks WHERE status = 'downloaded' AND file_path IS NOT NULL AND ("
+            " lyrics_status IS NULL"
+            " OR (lyrics_status IN ('missing', 'own') AND lyrics_checked_at < ?)"
+            " OR (lyrics_status = 'error' AND lyrics_checked_at < ?)) "
+            "ORDER BY lyrics_status IS NOT NULL, downloaded_at DESC",
+            (now - LYRICS_RECHECK_SECONDS, now - LYRICS_ERROR_RETRY_SECONDS)) if r["video_id"] not in pending_removal]
+        if not todo:
+            return
+        limit = int(get_option(self.db, "max_lyrics_per_run"))
+        summary.lyrics_pending = max(0, len(todo) - limit)
+        todo = todo[:limit]
+        unavailable = 0
+        for n, t in enumerate(todo, start=1):
+            self.progress = {"phase": "Fetching lyrics", "done": n - 1, "total": len(todo), "current": t["title"]}
+            try:
+                status = self._lyrics_attempt(t)
+            except lyrics_mod.LyricsUnavailable as exc:
+                self._mark_lyrics_error(t["video_id"])
+                unavailable += 1
+                log.warning("Lyrics lookup failed for %s: %s", t["video_id"], exc)
+                if isinstance(exc, lyrics_mod.RateLimited) or unavailable >= LYRICS_MAX_UNAVAILABLE:
+                    # LRCLIB is busy or down; leave the rest for the next run.
+                    summary.lyrics_pending += len(todo) - n
+                    self.db.log_event("lyrics", f"Stopped looking up lyrics for now: {exc}")
+                    break
+                continue
+            except (OSError, ValueError) as exc:  # couldn't write next to the song
+                log.warning("Could not save lyrics for %s: %s", t["file_path"], exc)
+                self._mark_lyrics_error(t["video_id"])
+                continue
+            unavailable = 0
+            if status in media.LYRIC_FILE:
+                summary.lyrics_added += 1
+        if summary.lyrics_added:
+            n = summary.lyrics_added
+            self.db.log_event("lyrics", f"Saved lyrics for {n} song{'s' if n != 1 else ''}"
+                                        + (f", {summary.lyrics_pending} left for later runs"
+                                           if summary.lyrics_pending else ""))
+
+    def refetch_lyrics(self, video_id: str) -> str:
+        """Look a song's lyrics up again right now (the track page's button). Raises SyncBusy."""
+        with self.exclusive():
+            t = self.db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
+            if t is None or t["status"] != "downloaded" or not t["file_path"]:
+                raise ValueError("This song isn't downloaded yet.")
+            status = self._lyrics_attempt(t, replace=True)
+            self.db.log_event("lyrics", f"Looked up lyrics for {t['title']}: {LYRICS_LABELS.get(status, status)}")
+            return status
+
+    def lyrics_counts(self) -> dict[str, int]:
+        rows = self.db.all("SELECT COALESCE(lyrics_status, 'unchecked') AS s, COUNT(*) AS n FROM tracks "
+                           "WHERE status = 'downloaded' GROUP BY s")
+        return {r["s"]: r["n"] for r in rows}
+
+    def retry_missing_lyrics(self) -> int:
+        return self.db.execute("UPDATE tracks SET lyrics_status = NULL WHERE lyrics_status IN ('missing', 'error')"
+                               ).rowcount
 
     # ------------------------------------------------------------ playlists
 

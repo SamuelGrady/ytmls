@@ -127,6 +127,10 @@ class MetadataEditor:
         self.db.execute(f"UPDATE tracks SET {sets}, meta_locked = 1, updated_at = ?, tags_rev = ? WHERE video_id = ?",
                         (*updates.values(), time.time(), TAGS_REV, video_id))
 
+        if {"title", "artists", "album"} & set(changed):
+            # LRCLIB had nothing under the old name; look again under the new one at the next sync.
+            self.db.execute("UPDATE tracks SET lyrics_status = NULL WHERE video_id = ? "
+                            "AND lyrics_status IN ('missing', 'error')", (video_id,))
         result = EditResult(changed)
         new = self.db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
         if new["status"] == "downloaded" and new["file_path"]:

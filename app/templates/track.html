@@ -29,4 +29,16 @@
   {% if t.custom_cover %}<label class="checkbox"><input type="checkbox" name="reset_cover" value="1"> Go back to the cover from YouTube Music</label>{% endif %}
   <button class="primary">Save</button>
 </form>
+{% if t.file_path and (lyrics_on or t.lyrics_status) %}
+<section class="card stack" id="lyrics">
+  <h2>Lyrics</h2>
+  <p class="small">{{ lyrics_label|capitalize }}{% if t.lyrics_checked_at %} <span class="muted">· checked {{ t.lyrics_checked_at|ago }}</span>{% endif %}</p>
+  {% if lyrics_text %}<details><summary class="small">Show lyrics</summary><pre class="lyrics small">{{ lyrics_text }}</pre></details>{% endif %}
+  <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <button>{% if t.lyrics_status in ('synced', 'plain') %}Find lyrics again{% else %}Look up lyrics now{% endif %}</button>
+  </form>
+  <p class="muted small">If the lyrics belong to a different song, fix the title or artists above first, then look them up again.</p>
+</section>
+{% endif %}
 {% endblock %}

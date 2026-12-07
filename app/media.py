@@ -27,6 +27,10 @@ CONTAINERS = {
     "mp3": (".mp3", "mp3"),
 }
 AUDIO_SUFFIXES = {".opus", ".m4a", ".mp3"}
+# Lyrics files Jellyfin reads when they sit next to a song with the same name.
+# They travel with the song when it moves and go with it when it's deleted.
+LYRIC_SUFFIXES = (".lrc", ".elrc", ".txt")
+LYRIC_FILE = {"synced": ".lrc", "plain": ".txt"}
 DEFAULT_SUFFIX = ".opus"
 MP4_VIDEO_ID = "----:com.apple.iTunes:YouTube Video ID"
 MP4_ARTISTS = "----:com.apple.iTunes:ARTISTS"
@@ -344,14 +348,44 @@ def retag(path: Path, meta: TrackMeta, cover: tuple[bytes, str] | None = None) -
     write_tags(path, meta, cover if cover is not None else read_cover(path))
 
 
+def lyric_sidecars(audio: Path) -> list[Path]:
+    """Lyrics files next to a song (``Song.lrc``, ``Song.txt``…), whoever wrote them."""
+    return [p for p in (audio.with_suffix(s) for s in LYRIC_SUFFIXES) if p.is_file()]
+
+
+def write_lyrics(music_dir: Path, audio_rel: Path | str, kind: str, text: str) -> Path:
+    """Save lyrics next to a song: Song.lrc for synced lyrics, Song.txt for plain ones.
+
+    Returns the lyrics file's path relative to the music folder.
+    """
+    rel = Path(audio_rel).with_suffix(LYRIC_FILE[kind])
+    full = ensure_inside(music_dir, rel)
+    tmp = full.with_name(full.name + ".partial")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, full)
+    return rel
+
+
+def remove_lyrics(music_dir: Path, audio_rel: Path | str, kind: str | None) -> None:
+    """Delete the lyrics file YTMLS wrote for a song (``kind`` says which one)."""
+    if kind not in LYRIC_FILE:
+        return
+    ensure_inside(music_dir, Path(audio_rel).with_suffix(LYRIC_FILE[kind])).unlink(missing_ok=True)
+
+
 def move_track(music_dir: Path, old_rel: str, new_rel: Path) -> None:
-    """Move a track within the music folder and prune folders left empty."""
+    """Move a track (and its lyrics files) within the music folder and prune folders left empty."""
     src = ensure_inside(music_dir, Path(old_rel))
     dest = ensure_inside(music_dir, new_rel)
     if src == dest:
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
+    sidecars = lyric_sidecars(src)
     os.replace(src, dest)
+    for side in sidecars:
+        target = dest.with_suffix(side.suffix)
+        if not target.exists():
+            os.replace(side, target)
     prune_empty(music_dir, src.parent)
 
 
@@ -429,8 +463,14 @@ def write_m3u(music_dir: Path, playlist_title: str, playlist_id: str, entries: l
 
 
 def remove_file(music_dir: Path, rel: str) -> None:
-    """Delete a file in the music folder and prune now-empty parent folders."""
+    """Delete a file in the music folder and prune now-empty parent folders.
+
+    Deleting a song also deletes its lyrics files.
+    """
     full = ensure_inside(music_dir, Path(rel))
+    if full.suffix.lower() in AUDIO_SUFFIXES:
+        for side in lyric_sidecars(full):
+            side.unlink(missing_ok=True)
     if full.exists():
         full.unlink()
     prune_empty(music_dir, full.parent)

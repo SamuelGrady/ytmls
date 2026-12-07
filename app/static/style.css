@@ -121,3 +121,4 @@ ul.checklist li.ok .mark { color: var(--ok); }
 ul.checklist li.todo .mark { color: var(--err); }
 ul.checklist li.opt .mark { color: var(--muted); }
 details.card > summary { margin: 0; }
+pre.lyrics { white-space: pre-wrap; max-height: 24rem; overflow: auto; margin: .5rem 0 0; padding: .6rem .8rem; border-radius: 6px; background: color-mix(in srgb, var(--text) 6%, transparent); }

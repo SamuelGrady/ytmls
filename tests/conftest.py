@@ -127,6 +127,46 @@ class FakePush:
                               "sub": vapid_claims["sub"]})
 
 
+class FakeLrclib:
+    """Stands in for LRCLIB. ``entries`` are what it "has"; ``calls`` records every request."""
+
+    entries: list = []
+    calls: list = []
+    fail: Exception | None = None
+
+    def _check(self, call):
+        FakeLrclib.calls.append(call)
+        if FakeLrclib.fail is not None:
+            raise FakeLrclib.fail
+
+    def get(self, track, artist, album, duration):
+        self._check(("get", track, artist, album, duration))
+        for e in FakeLrclib.entries:
+            if (e["trackName"] == track and e["artistName"] == artist
+                    and (album is None or e.get("albumName") == album)
+                    and (not duration or abs(e["duration"] - duration) <= 2)):
+                return e
+        return None
+
+    def search(self, track, artist):
+        self._check(("search", track, artist))
+        return [e for e in FakeLrclib.entries if track.casefold() in e["trackName"].casefold()]
+
+
+def lrclib_entry(track, artist, album=None, duration=1, synced=True, plain=True, instrumental=False, id=1):
+    return {"id": id, "trackName": track, "artistName": artist, "albumName": album, "duration": duration,
+            "instrumental": instrumental,
+            "syncedLyrics": f"[00:00.10] {track} line one\n[00:00.60] line two" if synced else None,
+            "plainLyrics": f"{track} line one\nline two" if plain else None}
+
+
+@pytest.fixture(autouse=True)
+def reset_lrclib():
+    FakeLrclib.entries = []
+    FakeLrclib.calls = []
+    FakeLrclib.fail = None
+
+
 @pytest.fixture(autouse=True)
 def reset_downloader():
     FakePush.sent = []
@@ -141,7 +181,7 @@ def app(settings, monkeypatch):
     # Covers are fetched from the internet in production; stub it out.
     monkeypatch.setattr("app.media.fetch_cover", lambda url, timeout=20: (b"\xff\xd8\xff\xe0fakejpeg", "image/jpeg"))
     app = create_app(settings, ytm_factory=FakeYTM, downloader=FakeDownloader(), start_scheduler=False,
-                     push_sender=FakePush())
+                     push_sender=FakePush(), lyrics_client=FakeLrclib())
     app.state.engine.sleep = lambda s: None
     return app
 
