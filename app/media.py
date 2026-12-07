@@ -83,12 +83,12 @@ def split_names(text: str | None) -> list[str]:
 
 def clean_names(names: list[str] | None) -> list[str]:
     """Trim names and drop blanks and repeats, keeping the order."""
-    out: list[str] = []
+    out: dict[str, str] = {}
     for name in names or []:
         name = (name or "").strip()
-        if name and name.casefold() not in {x.casefold() for x in out}:
-            out.append(name)
-    return out
+        if name:
+            out.setdefault(name.casefold(), name)
+    return list(out.values())
 
 
 def folder_problem(music_dir: Path) -> str | None:

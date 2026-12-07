@@ -16,6 +16,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -71,11 +72,15 @@ TAGS_REV = 1
 def release_type(raw: Any) -> str:
     """Normalise YouTube Music's release label ("Album", "EP", "Single")."""
     value = str(raw or "").strip().casefold()
-    if value == "single":
-        return "single"
-    if value == "ep":
-        return "ep"
-    return "album"
+    return value if value in ("single", "ep") else "album"
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _first3(items: list[str]) -> str:
+    return ", ".join(items[:3]) + ("…" if len(items) > 3 else "")
 
 
 def parse_names(raw: str | None) -> list[str]:
@@ -122,16 +127,13 @@ class SyncSummary:
         return cls(**known)
 
     def detail_lines(self, include_library: bool = True) -> list[str]:
-        lines = []
-        for title, tracks in self.tracks_new.items():
-            lines.append(f"{title}: {len(tracks)} new ({', '.join(tracks[:3])}{'…' if len(tracks) > 3 else ''})")
+        lines = [f"{title}: {len(tracks)} new ({_first3(tracks)})" for title, tracks in self.tracks_new.items()]
         if self.library_new and include_library:
-            lines.append(f"New in library: {', '.join(self.library_new[:3])}{'…' if len(self.library_new) > 3 else ''}")
+            lines.append(f"New in library: {_first3(self.library_new)}")
         if self.removals_queued:
-            lines.append(f"Waiting for your OK to remove: {', '.join(self.removals_queued[:3])}"
-                         f"{'…' if len(self.removals_queued) > 3 else ''}")
+            lines.append(f"Waiting for your OK to remove: {_first3(self.removals_queued)}")
         if self.failed:
-            lines.append(f"Failed: {', '.join(self.failed[:3])}{'…' if len(self.failed) > 3 else ''}")
+            lines.append(f"Failed: {_first3(self.failed)}")
         return lines
 
     def headline(self) -> str:
@@ -153,10 +155,9 @@ class SyncSummary:
             parts.append(f"{self.deferred} left for next run")
         if self.removals_queued:
             n = len(self.removals_queued)
-            parts.append(f"{n} removal{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your OK")
+            parts.append(f"{plural(n, 'removal')} need{'s' if n == 1 else ''} your OK")
         if self.library_new:
-            n = len(self.library_new)
-            parts.append(f"{n} new library item{'s' if n != 1 else ''}")
+            parts.append(plural(len(self.library_new), "new library item"))
         if self.errors:
             parts.append(f"{len(self.errors)} errors")
         return ", ".join(parts) or "No changes"
@@ -164,18 +165,6 @@ class SyncSummary:
 
 class SyncBusy(Exception):
     pass
-
-
-class _Release:
-    def __init__(self, lock: threading.Lock):
-        self.lock = lock
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.lock.release()
-        return False
 
 
 class SyncEngine:
@@ -208,11 +197,15 @@ class SyncEngine:
     def running(self) -> bool:
         return self._lock.locked()
 
+    @contextmanager
     def exclusive(self):
         """Hold the sync lock while editing files, so a sync can't run at the same time."""
         if not self._lock.acquire(blocking=False):
             raise SyncBusy()
-        return _Release(self._lock)
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     # ------------------------------------------------------------ run
 
@@ -243,7 +236,7 @@ class SyncEngine:
             try:
                 self._update_memberships(source, summary)
             finally:
-                self._save_from_source(source, gen)
+                self.save_cookies_from(source, gen)
             summary.removals_cancelled = self._cancel_stale_removals()
 
             problem = media.folder_problem(self.music_dir)
@@ -280,7 +273,7 @@ class SyncEngine:
 
     # ------------------------------------------------------------ sign-in
 
-    def _save_from_source(self, source: LibrarySource, gen: str | None) -> None:
+    def save_cookies_from(self, source: LibrarySource, gen: str | None) -> None:
         get = getattr(source, "refreshed_cookies", None)
         if get is None:
             return
@@ -312,7 +305,7 @@ class SyncEngine:
                 self.cookies.record_failure(f"Sign-in check failed: {exc}")
                 return False
             self.cookies.record_ok()
-            self._save_from_source(source, gen)
+            self.save_cookies_from(source, gen)
             return True
         finally:
             self._lock.release()
@@ -452,7 +445,11 @@ class SyncEngine:
                 summary.errors.append(f"Could not read {item['title']}: {exc}"[:300])
                 continue
             now = time.time()
-            first_sync = self.db.one("SELECT 1 FROM item_tracks WHERE item_id = ? LIMIT 1", (item["id"],)) is None
+            # video_id -> (removed_at, title) for every track this item has ever had
+            links = {r["video_id"]: (r["removed_at"], r["title"]) for r in self.db.all(
+                "SELECT it.video_id, it.removed_at, t.title FROM item_tracks it "
+                "JOIN tracks t ON t.video_id = it.video_id WHERE it.item_id = ?", (item["id"],))}
+            first_sync = not links
             seen: set[str] = set()
             new_titles: list[str] = []
             with self.db.transaction():
@@ -463,28 +460,16 @@ class SyncEngine:
                     if RELEASE_RANK[release] >= RELEASE_RANK[releases.get(meta.video_id, "none")]:
                         releases[meta.video_id] = release
                     self._upsert_track(meta, duration)
-                    row = self.db.one("SELECT removed_at FROM item_tracks WHERE item_id = ? AND video_id = ?",
-                                      (item["id"], meta.video_id))
-                    if row is None:
-                        self.db.execute(
-                            "INSERT INTO item_tracks(item_id, video_id, position, added_at) VALUES(?, ?, ?, ?)",
-                            (item["id"], meta.video_id, pos, now))
+                    if meta.video_id not in links or links[meta.video_id][0] is not None:
                         new_titles.append(meta.title)
-                    else:
-                        if row["removed_at"] is not None:
-                            new_titles.append(meta.title)
-                        self.db.execute(
-                            "UPDATE item_tracks SET position = ?, removed_at = NULL WHERE item_id = ? AND video_id = ?",
-                            (pos, item["id"], meta.video_id))
-                dropped = self.db.all(
-                    "SELECT it.video_id, t.title FROM item_tracks it JOIN tracks t ON t.video_id = it.video_id "
-                    "WHERE it.item_id = ? AND it.removed_at IS NULL", (item["id"],))
-                dropped_titles = []
-                for row in dropped:
-                    if row["video_id"] not in seen:
-                        self.db.execute("UPDATE item_tracks SET removed_at = ? WHERE item_id = ? AND video_id = ?",
-                                        (now, item["id"], row["video_id"]))
-                        dropped_titles.append(row["title"])
+                    self.db.execute(
+                        "INSERT INTO item_tracks(item_id, video_id, position, added_at) VALUES(?, ?, ?, ?) "
+                        "ON CONFLICT(item_id, video_id) DO UPDATE SET position = excluded.position, removed_at = NULL",
+                        (item["id"], meta.video_id, pos, now))
+                dropped = [vid for vid, (removed_at, _) in links.items() if removed_at is None and vid not in seen]
+                self.db.executemany("UPDATE item_tracks SET removed_at = ? WHERE item_id = ? AND video_id = ?",
+                                    [(now, item["id"], vid) for vid in dropped])
+                dropped_titles = [links[vid][1] for vid in dropped]
                 self.db.execute("UPDATE library_items SET track_count = ? WHERE id = ?", (len(seen), item["id"]))
             if new_titles and not first_sync:
                 summary.tracks_new[item["title"]] = new_titles
@@ -498,8 +483,8 @@ class SyncEngine:
         # The release type describes where the song comes from, not your metadata, so it is
         # kept current even for downloaded or edited tracks.
         with self.db.transaction():
-            for vid, release in releases.items():
-                self.db.execute("UPDATE tracks SET release_type = ? WHERE video_id = ?", (release, vid))
+            self.db.executemany("UPDATE tracks SET release_type = ? WHERE video_id = ?",
+                                [(release, vid) for vid, release in releases.items()])
 
     # ------------------------------------------------------------ wanted / removals
 
@@ -526,6 +511,9 @@ class SyncEngine:
         return self.db.one("SELECT 1 FROM library_items WHERE id = ? AND sync_enabled = 1 AND removed_at IS NULL",
                            (item_id,)) is not None
 
+    def _pending_removals(self, kind: str) -> set[str]:
+        return {r["ref"] for r in self.db.all("SELECT ref FROM removals WHERE decision IS NULL AND kind = ?", (kind,))}
+
     def _removal_reason(self, video_id: str) -> str:
         reasons = []
         for r in self.db.all(
@@ -543,8 +531,7 @@ class SyncEngine:
     def _queue_removals(self, summary: SyncSummary) -> None:
         wanted = self.wanted()
         now = time.time()
-        pending_tracks = {r["ref"] for r in self.db.all(
-            "SELECT ref FROM removals WHERE decision IS NULL AND kind = 'track'")}
+        pending_tracks = self._pending_removals("track")
         for t in self.db.all("SELECT video_id, title, artists, file_path FROM tracks "
                              "WHERE status = 'downloaded' AND keep = 0"):
             if t["video_id"] in wanted or t["video_id"] in pending_tracks:
@@ -554,8 +541,7 @@ class SyncEngine:
                 (t["video_id"], t["title"], t["file_path"], self._removal_reason(t["video_id"]), now))
             summary.removals_queued.append(t["title"])
 
-        pending_lists = {r["ref"] for r in self.db.all(
-            "SELECT ref FROM removals WHERE decision IS NULL AND kind = 'playlist_file'")}
+        pending_lists = self._pending_removals("playlist_file")
         for p in self.db.all("SELECT id, title, playlist_file, sync_enabled, removed_at FROM library_items "
                              "WHERE playlist_file IS NOT NULL"):
             if self._playlist_active(p["id"]) or p["id"] in pending_lists:
@@ -567,8 +553,7 @@ class SyncEngine:
                 (p["id"], f"Playlist file: {p['title']}", p["playlist_file"], reason, now))
             summary.removals_queued.append(f"Playlist file: {p['title']}")
         if summary.removals_queued:
-            n = len(summary.removals_queued)
-            self.db.log_event("removal", f"{n} removal{'s' if n != 1 else ''} waiting for confirmation",
+            self.db.log_event("removal", f"{plural(len(summary.removals_queued), 'removal')} waiting for confirmation",
                               json.dumps(summary.removals_queued))
 
     def decide_removal(self, removal_id: int, delete: bool) -> str | None:
@@ -616,26 +601,18 @@ class SyncEngine:
         mime = media.sniff_image(data)
         return (data, mime) if mime else None
 
-    def target_path(self, meta: TrackMeta, suffix: str) -> Path:
-        return self._target_path(meta, suffix)
-
     def singles_loose(self) -> bool:
         return get_option(self.db, "singles_loose") == "1"
 
     def incomplete_loose(self) -> bool:
         return get_option(self.db, "incomplete_loose") == "1"
 
-    ALBUM_MEMBERS_SQL = (
-        "SELECT DISTINCT it.video_id FROM item_tracks it JOIN library_items li ON li.id = it.item_id "
-        "WHERE li.kind = 'album' AND li.sync_enabled = 1 AND li.removed_at IS NULL AND it.removed_at IS NULL"
-    )
-
-    def _album_members(self) -> set[str]:
-        """Songs that belong to an album you sync, so that album is complete in the music folder."""
-        return {r["video_id"] for r in self.db.all(self.ALBUM_MEMBERS_SQL)}
-
-    def _layout_rules(self) -> tuple[bool, set[str] | None]:
-        return self.singles_loose(), (self._album_members() if self.incomplete_loose() else None)
+    def layout_rules(self) -> tuple[bool, set[str] | None]:
+        """(singles kept loose, songs of albums you sync, or None when incomplete albums are shown)."""
+        if not self.incomplete_loose():
+            return self.singles_loose(), None
+        album_members = {r["video_id"] for r in self.db.all(self.WANTED_SQL + " AND li.kind = 'album'")}
+        return self.singles_loose(), album_members
 
     def meta_for(self, t: Any, rules: tuple[bool, set[str] | None] | None = None) -> TrackMeta:
         """Build the metadata a track's file should have, from its database row.
@@ -644,7 +621,7 @@ class SyncEngine:
         are kept out of Albums), or when it only comes from playlists and its album
         isn't one you sync (and incomplete albums are hidden).
         """
-        singles, album_members = rules if rules is not None else self._layout_rules()
+        singles, album_members = rules if rules is not None else self.layout_rules()
         loose = (singles and t["release_type"] in LOOSE_RELEASES) or (
             album_members is not None and t["video_id"] not in album_members)
         return TrackMeta(t["video_id"], t["title"], t["artists"] or "", t["album"] or t["title"],
@@ -677,13 +654,12 @@ class SyncEngine:
 
         Your cover art stays as it is. Returns (files moved, files only retagged).
         """
-        rules = self._layout_rules()
-        wanted = self.wanted()
+        rules = self.layout_rules()
         moved = to_loose = refoldered = retagged = 0
         touched: set[Path] = set()
-        for t in self.db.all("SELECT * FROM tracks WHERE status = 'downloaded' AND file_path IS NOT NULL"):
-            if t["video_id"] not in wanted:
-                continue  # waiting for your OK to remove, or kept: leave the file where it is
+        # Only wanted songs: one waiting for your OK to remove, or kept, stays where it is.
+        for t in self.db.all("SELECT * FROM tracks WHERE status = 'downloaded' AND file_path IS NOT NULL "
+                             f"AND video_id IN ({self.WANTED_SQL})"):
             meta = self.meta_for(t, rules)
             current = Path(t["file_path"])
             is_loose = len(current.parts) == 2
@@ -709,7 +685,7 @@ class SyncEngine:
                 src = media.ensure_inside(self.music_dir, current)
                 if not src.exists():
                     continue
-                target = self._target_path(meta, current.suffix)
+                target = self.target_path(meta, current.suffix)
                 media.retag(src, meta)
                 media.move_track(self.music_dir, t["file_path"], target)
             except Exception as exc:
@@ -738,13 +714,12 @@ class SyncEngine:
         if refoldered:
             parts.append(f"{refoldered} into their first artist's folder")
         if parts:
-            self.db.log_event("layout", f"Moved {moved} song{'s' if moved != 1 else ''}: {', '.join(parts)}")
+            self.db.log_event("layout", f"Moved {plural(moved, 'song')}: {', '.join(parts)}")
         if retagged:
-            self.db.log_event("layout", f"Rewrote the artist tags of {retagged} song{'s' if retagged != 1 else ''} "
-                                        "so Jellyfin sees each artist")
+            self.db.log_event("layout", f"Rewrote the artist tags of {plural(retagged, 'song')} so Jellyfin sees each artist")
         return moved, retagged
 
-    def _target_path(self, meta: TrackMeta, suffix: str) -> Path:
+    def target_path(self, meta: TrackMeta, suffix: str) -> Path:
         rel = media.track_relpath(meta, suffix)
         clash = self.db.one("SELECT video_id FROM tracks WHERE file_path = ? AND video_id != ?",
                             (rel.as_posix(), meta.video_id))
@@ -754,10 +729,9 @@ class SyncEngine:
         return rel
 
     def _download_missing(self, netscape: str, gen: str | None, summary: SyncSummary) -> None:
-        wanted = self.wanted()
-        todo = [r for r in self.db.all(
-            "SELECT * FROM tracks WHERE status IN ('pending', 'failed', 'removed') AND attempts < ? "
-            "ORDER BY updated_at", (MAX_ATTEMPTS,)) if r["video_id"] in wanted]
+        todo = self.db.all(
+            f"SELECT * FROM tracks WHERE status IN ('pending', 'failed', 'removed') AND attempts < ? "
+            f"AND video_id IN ({self.WANTED_SQL}) ORDER BY updated_at", (MAX_ATTEMPTS,))
         if not todo:
             return
         limit = int(get_option(self.db, "max_downloads_per_run"))
@@ -772,14 +746,14 @@ class SyncEngine:
         with os.fdopen(fd, "w") as fh:
             fh.write(netscape)
         consecutive = 0
-        rules = self._layout_rules()
+        rules = self.layout_rules()
         try:
             for n, t in enumerate(todo, start=1):
                 self.progress = {"phase": "Downloading", "done": n - 1, "total": len(todo), "current": t["title"]}
                 meta = self.meta_for(t, rules)
                 try:
                     rel, _ = produce_track(self.downloader, meta, self.music_dir,
-                                           lambda suffix, meta=meta: self._target_path(meta, suffix),
+                                           lambda suffix, meta=meta: self.target_path(meta, suffix),
                                            cookies_file, premium=premium, tmp_root=self.tmp_root,
                                            cover_override=self._custom_cover(t["custom_cover"]))
                 except Exception as exc:
@@ -904,8 +878,7 @@ class SyncEngine:
         if not self.lyrics_enabled():
             return
         now = time.time()
-        pending_removal = {r["ref"] for r in self.db.all(
-            "SELECT ref FROM removals WHERE decision IS NULL AND kind = 'track'")}
+        pending_removal = self._pending_removals("track")
         todo = [r for r in self.db.all(
             "SELECT * FROM tracks WHERE status = 'downloaded' AND file_path IS NOT NULL AND ("
             " lyrics_status IS NULL"
@@ -941,17 +914,14 @@ class SyncEngine:
             if status in media.LYRIC_FILE:
                 summary.lyrics_added += 1
         if summary.lyrics_added:
-            n = summary.lyrics_added
-            self.db.log_event("lyrics", f"Saved lyrics for {n} song{'s' if n != 1 else ''}"
+            self.db.log_event("lyrics", f"Saved lyrics for {plural(summary.lyrics_added, 'song')}"
                                         + (f", {summary.lyrics_pending} left for later runs"
                                            if summary.lyrics_pending else ""))
 
     def refetch_lyrics(self, video_id: str) -> str:
         """Look a song's lyrics up again right now (the track page's button). Raises SyncBusy."""
         with self.exclusive():
-            t = self.db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
-            if t is None or t["status"] != "downloaded" or not t["file_path"]:
-                raise ValueError("This song isn't downloaded yet.")
+            t, _ = self._track_file(video_id)
             status = self._lyrics_attempt(t, replace=True)
             self.db.log_event("lyrics", f"Looked up lyrics for {t['title']}: {LYRICS_LABELS.get(status, status)}")
             return status
@@ -989,8 +959,7 @@ class SyncEngine:
                 media.write_lyrics(self.music_dir, rel, found.kind, found.text)
             self.db.execute("UPDATE tracks SET lyrics_status = ?, lyrics_checked_at = ? WHERE video_id = ?",
                             (found.kind, time.time(), video_id))
-            what = {"synced": "synced lyrics", "plain": "plain lyrics", "instrumental": "instrumental"}[found.kind]
-            self.db.log_event("lyrics", f"Chose {what} for {t['title']} from LRCLIB "
+            self.db.log_event("lyrics", f"Chose {LYRICS_LABELS[found.kind]} for {t['title']} from LRCLIB "
                                         f"({entry.get('artistName')} - {entry.get('trackName')})")
             return found.kind
 
@@ -1074,9 +1043,7 @@ class Scheduler:
     def next_run_at(self) -> float | None:
         if not self.db.get_setting("ytm_cookies_enc"):
             return None
-        last = self.db.one("SELECT MAX(started_at) AS t FROM sync_runs WHERE trigger = 'schedule'")["t"]
-        last_any = self.db.one("SELECT MAX(started_at) AS t FROM sync_runs")["t"]
-        base = max(filter(None, [last, last_any]), default=None)
+        base = self.db.one("SELECT MAX(started_at) AS t FROM sync_runs")["t"]
         hours = float(get_option(self.db, "sync_interval_hours"))
         return (base + hours * 3600) if base else time.time()
 

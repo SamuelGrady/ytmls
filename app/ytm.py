@@ -68,25 +68,7 @@ def parse_cookies(text: str) -> ParsedCookies:
         header = text[len("cookie:"):].strip() if text.lower().startswith("cookie:") else text
         text = _netscape_from_header(header)
 
-    yt: list[_Cookie] = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        line = line.strip()
-        if line.startswith("#HttpOnly_"):
-            line = line[len("#HttpOnly_"):]
-        elif not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 7:
-            raise CookieError(f"Line {lineno} of the cookies file is not in Netscape format.")
-        domain, _flag, path, secure, expires, name, value = fields
-        if not domain.lstrip(".").endswith("youtube.com"):
-            continue
-        try:
-            exp = int(float(expires))
-        except ValueError:
-            exp = 0
-        yt.append(_Cookie(domain, path or "/", secure.upper() == "TRUE", exp, name, value))
-
+    yt = _read_youtube_cookies(text, strict=True)
     if not yt:
         raise CookieError("No youtube.com cookies found. Export cookies while on music.youtube.com.")
     if REQUIRED_COOKIE not in {c.name for c in yt}:
@@ -95,17 +77,9 @@ def parse_cookies(text: str) -> ParsedCookies:
             "when you export, and that the export includes secure/HttpOnly cookies."
         )
 
-    out = ["# Netscape HTTP Cookie File"]
-    for c in yt:
-        flag = "TRUE" if c.domain.startswith(".") else "FALSE"
-        out.append("\t".join([c.domain, flag, c.path, "TRUE" if c.secure else "FALSE", str(c.expires), c.name, c.value]))
     expiries = [c.expires for c in yt if c.expires]
     header = "; ".join(f"{c.name}={c.value}" for c in yt)
-    return ParsedCookies("\n".join(out) + "\n", header, len(yt), float(min(expiries)) if expiries else None)
-
-
-def cookie_header_from_netscape(netscape: str) -> str:
-    return parse_cookies(netscape).cookie_header
+    return ParsedCookies(_to_netscape(yt), header, len(yt), float(min(expiries)) if expiries else None)
 
 
 # ---------------------------------------------------------------- refreshed cookies
@@ -119,9 +93,10 @@ def cookie_header_from_netscape(netscape: str) -> str:
 MAX_STORED_COOKIES = 300
 
 
-def _read_youtube_cookies(text: str) -> list[_Cookie]:
+def _read_youtube_cookies(text: str, strict: bool = False) -> list[_Cookie]:
+    """youtube.com cookies from cookies.txt text. ``strict`` rejects malformed lines instead of skipping them."""
     out = []
-    for line in text.splitlines():
+    for lineno, line in enumerate(text.splitlines(), start=1):
         line = line.strip()
         if line.startswith("#HttpOnly_"):
             line = line[len("#HttpOnly_"):]
@@ -129,6 +104,8 @@ def _read_youtube_cookies(text: str) -> list[_Cookie]:
             continue
         fields = line.split("\t")
         if len(fields) != 7:
+            if strict:
+                raise CookieError(f"Line {lineno} of the cookies file is not in Netscape format.")
             continue
         domain, _flag, path, secure, expires, name, value = fields
         if not name or not domain.lstrip(".").endswith("youtube.com"):
@@ -215,10 +192,6 @@ class LibrarySource(Protocol):
 
 
 def thumb_url(item: dict[str, Any]) -> str | None:
-    return _thumb(item)
-
-
-def _thumb(item: dict[str, Any]) -> str | None:
     thumbs = item.get("thumbnails") or []
     if not thumbs:
         return None
@@ -247,7 +220,7 @@ def album_entry(item: dict[str, Any]) -> LibraryEntry | None:
         subtitle=artists or None,
         year=str(item["year"]) if item.get("year") else None,
         track_count=None,
-        thumbnail_url=_thumb(item),
+        thumbnail_url=thumb_url(item),
     )
 
 
@@ -267,7 +240,7 @@ def playlist_entry(item: dict[str, Any]) -> LibraryEntry | None:
         subtitle=author or None,
         year=None,
         track_count=_count(item.get("count")),
-        thumbnail_url=_thumb(item),
+        thumbnail_url=thumb_url(item),
     )
 
 
