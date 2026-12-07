@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ t.title }}{% endblock %}
 {% block content %}
-<p class="small"><a href="{{ back if back and back.startswith('/items/') else '/tracks' }}">← Back</a></p>
+<p class="small"><a href="{{ back if back and (back.startswith('/items/') or back.startswith('/tracks?')) else '/tracks' }}">← Back</a></p>
 <div class="track-head">
   <img class="cover" src="/covers/{{ t.video_id|urlencode }}" alt="Cover art" width="160" height="160">
   <div>

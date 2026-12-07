@@ -124,4 +124,39 @@ details.card > summary { margin: 0; }
 pre.lyrics { white-space: pre-wrap; max-height: 24rem; overflow: auto; margin: .5rem 0 0; padding: .6rem .8rem; border-radius: 6px; background: color-mix(in srgb, var(--text) 6%, transparent); }
 .row-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .lyrics-results li { padding: .6rem 0; border-top: 1px solid color-mix(in srgb, var(--text) 12%, transparent); display: grid; gap: .3rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.tab-count { font-size: .75rem; opacity: .7; margin-left: .15rem; }
+form.filters { display: flex; flex-wrap: wrap; gap: .6rem .75rem; align-items: flex-end; padding: .9rem 1rem; margin: .75rem 0; }
+form.filters label { font-size: .8rem; color: var(--muted); min-width: 0; }
+form.filters label.grow { flex: 1 1 220px; }
+form.filters select { max-width: 15rem; padding: .45rem .5rem; color: var(--text); }
+form.filters input[type=search] { padding: .45rem .7rem; color: var(--text); }
+.filter-actions { display: flex; gap: .75rem; align-items: center; margin-left: auto; }
+.filter-actions button { padding: .45rem 1rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .75rem; }
+.chip { font-size: .8rem; text-decoration: none; padding: .15rem .6rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); }
+.chip:hover { border-color: var(--text); }
+.table-scroll { overflow-x: auto; border-radius: var(--radius); }
+table.tracklist td { vertical-align: middle; }
+table.tracklist th a { text-decoration: none; color: inherit; }
+table.tracklist th a.sorted { color: var(--text); }
+table.tracklist tbody tr:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+table.tracklist .col-cover { width: 56px; padding-right: 0; }
+table.tracklist .col-cover img { display: block; width: 40px; height: 40px; border-radius: 5px; object-fit: cover; background: var(--border); }
+table.tracklist .col-num, table.tracklist .col-added { white-space: nowrap; }
+table.tracklist .title { text-decoration: none; overflow-wrap: normal; }
+table.tracklist .sub { overflow-wrap: normal; }
+table.tracklist .title:hover, .filter-link:hover { text-decoration: underline; }
+.filter-link { text-decoration: none; }
+a.badge { text-decoration: none; }
+.only-narrow { display: none; }
+@media (max-width: 760px) {
+  table.tracklist .col-album, table.tracklist .col-format, table.tracklist .col-added, table.tracklist .col-lyrics,
+  table.tracklist .col-num { display: none; }
+  table.tracklist th, table.tracklist td { padding: .5rem .5rem; }
+  table.tracklist td:first-child, table.tracklist th:first-child { display: table-cell; }
+  .only-narrow { display: inline; }
+  form.filters label:not(.grow) { flex: 1 1 45%; }
+  form.filters select { max-width: none; width: 100%; }
+}
 label.checkbox .hint { display: block; }

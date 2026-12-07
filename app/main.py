@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import media, security
+from . import media, security, tracklist
 from .config import Settings, load_settings
 from .db import Database
 from .downloader import Downloader, YtDlpDownloader
@@ -567,7 +567,7 @@ def create_app(
         require_csrf(request, s, csrf_token)
         db.execute("UPDATE tracks SET attempts = 0, status = 'pending', error = NULL WHERE video_id = ? "
                    "AND status = 'failed'", (video_id,))
-        target = back if back.startswith("/items/") else "/"
+        target = back if back.startswith(("/items/", "/tracks?")) or back == "/tracks" else "/"
         return RedirectResponse(target, status_code=303)
 
     @app.get("/removals")
@@ -706,20 +706,12 @@ def create_app(
     # ------------------------------------------------------------ metadata editor
 
     @app.get("/tracks")
-    def tracks_page(request: Request, q: str = "", page: int = 1):
+    def tracks_page(request: Request):
         s = require(request)
-        page = max(1, page)
-        like = f"%{q.strip()[:100]}%"
-        where = "WHERE status = 'downloaded'"
-        params: tuple = ()
-        if q.strip():
-            where += " AND (title LIKE ? OR artists LIKE ? OR album LIKE ? OR album_artist LIKE ?)"
-            params = (like, like, like, like)
-        total = db.one(f"SELECT COUNT(*) AS n FROM tracks {where}", params)["n"]
-        rows = db.all(f"SELECT * FROM tracks {where} ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, "
-                      f"track_number, title COLLATE NOCASE LIMIT 100 OFFSET ?", (*params, (page - 1) * 100))
-        return render(request, "tracks.html", {"s": s, "csrf": s.csrf_token, "tracks": rows, "q": q,
-                                               "page": page, "pages": max(1, -(-total // 100)), "total": total})
+        view = tracklist.load(db, tracklist.TrackQuery.from_params(request.query_params))
+        return render(request, "tracks.html", {"s": s, "csrf": s.csrf_token, "v": view, "tq": view.query,
+                                               "T": tracklist, "here": str(request.url.path) + (
+                                                   f"?{request.url.query}" if request.url.query else "")})
 
     @app.get("/tracks/{video_id}")
     def track_page(request: Request, video_id: str, error: str | None = None):

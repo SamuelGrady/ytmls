@@ -51,9 +51,11 @@ In **Settings → Notifications**, press **Turn on for this device**. You'll be 
 
 Notifications need HTTPS. On iPhone or iPad, add YTMLS to your Home Screen first.
 
-## Editing tags
+## Tracks and tags
 
-Open a track from **Tracks** or an album's page to change its title, artists, album, year or cover. Separate artists with `;`. Files are renamed and moved to match, and syncs won't overwrite your changes. **Edit album details** on an album's page changes every track at once.
+**Tracks** lists every song, with filters for status, artist, album, source, lyrics, format and edits. Click an artist, album or badge in a row to filter by it.
+
+Open a track to change its title, artists, album, year or cover. Separate artists with `;`. Files are renamed and moved to match, and syncs won't overwrite your changes. **Edit album details** on an album's page changes every track at once.
 
 ## Lyrics
 

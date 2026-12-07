@@ -1,30 +1,135 @@
 {% extends "base.html" %}
 {% block title %}Tracks{% endblock %}
 {% block content %}
-<h1>Tracks</h1>
-<p class="muted small">{{ total }} downloaded track{{ 's' if total != 1 }}.</p>
-<form method="get" action="/tracks" class="toolbar">
-  <input type="search" name="q" value="{{ q }}" placeholder="Search title, artist or album" aria-label="Search tracks">
-  <button>Search</button>
-</form>
-{% if tracks %}
-<ul class="items">
-  {% for t in tracks %}
-  <li class="item"><a class="item-row" href="/tracks/{{ t.video_id|urlencode }}">
-    <img src="/covers/{{ t.video_id|urlencode }}" alt="" loading="lazy" width="48" height="48">
-    <span class="meta"><span class="title">{{ t.title }}{% if t.meta_locked %} <span class="badge">edited</span>{% endif %}</span>
-      <span class="sub muted">{{ t.artists }} · {{ t.album }}{% if t.track_number %} · #{{ t.track_number }}{% endif %}</span></span>
-  </a></li>
+{% set lyric_badge = {"synced": ("synced", "ok", "Synced lyrics (.lrc)"),
+                      "plain": ("plain", "ok", "Plain lyrics (.txt)"),
+                      "own": ("own file", "ok", "Your own lyrics file"),
+                      "instrumental": ("instrumental", "", "Instrumental on LRCLIB"),
+                      "missing": ("not found", "", "Not found on LRCLIB"),
+                      "error": ("error", "warn", "LRCLIB couldn't be reached"),
+                      "none": ("removed", "", "You removed the lyrics")} %}
+<div class="page-head">
+  <div>
+    <h1>Tracks</h1>
+    <p class="muted small">{{ v.total }} track{{ 's' if v.total != 1 }}{% if tq.filtered or tq.status != 'all' %} match{{ 'es' if v.total == 1 }}{% endif %}.</p>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Status">
+  {% for key, (label, _) in T.STATUSES.items() %}
+    {% if key in ('all', 'downloaded') or v.status_counts[key] or key == tq.status %}
+    <a class="tab" href="{{ tq.url(status=key) }}" aria-selected="{{ 'true' if key == tq.status else 'false' }}">{{ label }} <span class="tab-count">{{ v.status_counts[key] }}</span></a>
+    {% endif %}
   {% endfor %}
-</ul>
-{% if pages > 1 %}
-<p class="pager">
-  {% if page > 1 %}<a href="/tracks?q={{ q|urlencode }}&amp;page={{ page - 1 }}">← Previous</a>{% endif %}
-  <span class="muted">Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a href="/tracks?q={{ q|urlencode }}&amp;page={{ page + 1 }}">Next →</a>{% endif %}
+</nav>
+
+<form method="get" action="/tracks" class="filters card" id="track-filters">
+  {% if tq.status != 'all' %}<input type="hidden" name="status" value="{{ tq.status }}">{% endif %}
+  {% if tq.artist %}<input type="hidden" name="artist" value="{{ tq.artist }}">{% endif %}
+  {% if tq.album %}<input type="hidden" name="album" value="{{ tq.album }}">{% endif %}
+  {% if tq.dir != T.DEFAULT_DIR.get(tq.sort, 'asc') %}<input type="hidden" name="dir" value="{{ tq.dir }}">{% endif %}
+  <label class="grow">Search
+    <input type="search" name="q" value="{{ tq.q }}" placeholder="Title, artist or album"></label>
+  <label>In album or playlist
+    <select name="source">
+      <option value="">Anywhere</option>
+      {% for kind, label in (('album', 'Albums'), ('playlist', 'Playlists')) %}
+      {% set group = v.sources|selectattr('kind', 'equalto', kind)|list %}
+      {% if group %}<optgroup label="{{ label }}">
+        {% for src in group %}<option value="{{ src.id }}" {% if src.id == tq.source %}selected{% endif %}>{{ src.title }} ({{ src.n }}){% if not src.sync_enabled %} · not syncing{% endif %}</option>{% endfor %}
+      </optgroup>{% endif %}
+      {% endfor %}
+    </select></label>
+  {% for name, label, table, anyl in (('release', 'Release', T.RELEASES, 'Any'), ('lyrics', 'Lyrics', T.LYRICS, 'Any'),
+                                      ('format', 'Format', T.FORMATS, 'Any'), ('edited', 'Edits', T.EDITED, 'Any')) %}
+  <label>{{ label }}
+    <select name="{{ name }}">
+      <option value="">{{ anyl }}</option>
+      {% for key, (opt, _) in table.items() %}<option value="{{ key }}" {% if key == tq[name] %}selected{% endif %}>{{ opt }}</option>{% endfor %}
+    </select></label>
+  {% endfor %}
+  <label>Sort by
+    <select name="sort">
+      {% for key, (opt, _) in T.SORTS.items() %}<option value="{{ key }}" {% if key == tq.sort %}selected{% endif %}>{{ opt }}</option>{% endfor %}
+    </select></label>
+  <label>Per page
+    <select name="per">
+      {% for n in T.PER_PAGE %}<option {% if n == tq.per %}selected{% endif %}>{{ n }}</option>{% endfor %}
+    </select></label>
+  <div class="filter-actions">
+    <button class="primary">Apply</button>
+    {% if tq.filtered or tq.status != 'all' %}<a href="/tracks" class="small">Clear filters</a>{% endif %}
+  </div>
+</form>
+
+{% if v.chips %}
+<p class="chips" aria-label="Active filters">
+  {% for label, without in v.chips %}<a class="chip" href="{{ without }}" title="Remove this filter">{{ label }} <span aria-hidden="true">×</span></a>{% endfor %}
 </p>
 {% endif %}
+
+{% if v.rows %}
+{% macro sorthead(key, label) %}
+  <a href="{{ tq.sort_url(key) }}" {% if tq.sort == key %}aria-sort="{{ 'ascending' if tq.dir == 'asc' else 'descending' }}" class="sorted"{% endif %}>{{ label }}{% if tq.sort == key %} {{ '↑' if tq.dir == 'asc' else '↓' }}{% endif %}</a>
+{% endmacro %}
+<div class="table-scroll">
+<table class="tracks tracklist">
+  <thead><tr>
+    <th class="col-cover"><span class="sr-only">Cover</span></th>
+    <th>{{ sorthead('title', 'Title') }} · {{ sorthead('artist', 'Artist') }}</th>
+    <th class="col-album">{{ sorthead('album', 'Album') }}</th>
+    <th>Status</th>
+    <th class="col-lyrics">Lyrics</th>
+    <th class="col-format">Format</th>
+    <th class="col-num">{{ sorthead('length', 'Length') }}</th>
+    <th class="col-added">{{ sorthead('added', 'Added') }}</th>
+  </tr></thead>
+  <tbody>
+  {% for t in v.rows %}
+  <tr class="{% if t.status == 'removed' %}removed{% endif %}">
+    <td class="col-cover"><a href="/tracks/{{ t.video_id|urlencode }}?back={{ here|urlencode }}" tabindex="-1"><img src="/covers/{{ t.video_id|urlencode }}" alt="" loading="lazy" width="40" height="40"></a></td>
+    <td>
+      <a class="title" href="/tracks/{{ t.video_id|urlencode }}?back={{ here|urlencode }}">{{ t.title }}</a>
+      {% if t.meta_locked or t.custom_cover %} <span class="badge" title="You edited this track">edited</span>{% endif %}
+      <div class="sub muted">{% for a in T.artists_of(t) %}<a class="filter-link" href="{{ tq.url(artist=a) }}" title="Show only {{ a }}">{{ a }}</a>{{ ', ' if not loop.last }}{% endfor %}
+        <span class="only-narrow">{% if t.album %} · <a class="filter-link" href="{{ tq.url(album=t.album) }}">{{ t.album }}</a>{% endif %}</span></div>
+    </td>
+    <td class="col-album">
+      {% if t.album %}<a class="filter-link" href="{{ tq.url(album=t.album) }}" title="Show only this album">{{ t.album }}</a>{% else %}<span class="muted">—</span>{% endif %}
+      <div class="sub muted">{% if t.release_type and t.release_type != 'album' %}<a class="filter-link" href="{{ tq.url(release=t.release_type) }}">{{ T.RELEASES[t.release_type][0] if t.release_type in T.RELEASES else t.release_type }}</a>{% if t.track_number or t.year %} · {% endif %}{% endif %}{% if t.track_number %}#{{ t.track_number }}{% endif %}{% if t.track_number and t.year %} · {% endif %}{{ t.year or '' }}</div>
+    </td>
+    <td>
+      {% if t.removal_pending %}<a class="badge warn" href="/removals" title="Waiting for you on the Removals page">removal waiting</a>
+      {% elif t.status == 'downloaded' %}<span class="badge ok">downloaded</span>
+      {% elif t.status == 'failed' %}<span class="badge warn" title="{{ t.error }}">failed</span>
+        <form method="post" action="/tracks/{{ t.video_id|urlencode }}/retry" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+          <button class="link small">retry</button></form>
+      {% elif t.status == 'pending' %}<span class="badge">waiting</span>
+      {% else %}<span class="badge">{{ t.status }}</span>{% endif %}
+      {% if t.keep %} <span class="badge" title="You chose to keep this file">kept</span>{% endif %}
+    </td>
+    <td class="col-lyrics">
+      {% if t.lyrics_status in lyric_badge %}{% set lb = lyric_badge[t.lyrics_status] %}
+        <a class="badge {{ lb[1] }}" href="{{ tq.url(lyrics=t.lyrics_status) }}" title="{{ lb[2] }}">{{ lb[0] }}</a>
+      {% else %}<span class="muted">—</span>{% endif %}
+    </td>
+    <td class="col-format">{% set fmt = T.file_format(t) %}{% if fmt %}<a class="filter-link muted" href="{{ tq.url(format=fmt if fmt in T.FORMATS else 'other') }}">{{ fmt }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td class="col-num muted">{{ t.duration|mmss if t.duration else '—' }}</td>
+    <td class="col-added muted small">{% if t.downloaded_at %}<span title="{{ t.downloaded_at|datetime }}">{{ t.downloaded_at|ago }}</span>{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if v.pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if tq.page > 1 %}<a href="{{ tq.url(page=1) }}">« First</a><a href="{{ tq.url(page=tq.page - 1) }}">← Previous</a>{% endif %}
+  <span class="muted">Page {{ tq.page }} of {{ v.pages }} · {{ (tq.page - 1) * tq.per + 1 }}–{{ [tq.page * tq.per, v.total]|min }} of {{ v.total }}</span>
+  {% if tq.page < v.pages %}<a href="{{ tq.url(page=tq.page + 1) }}">Next →</a><a href="{{ tq.url(page=v.pages) }}">Last »</a>{% endif %}
+</nav>
+{% endif %}
 {% else %}
-<p class="muted">{% if q %}No tracks match.{% else %}No tracks downloaded yet.{% endif %}</p>
+<p class="muted">{% if tq.filtered or tq.status != 'all' %}Nothing matches. <a href="/tracks">Clear filters</a>{% else %}No tracks yet. Check albums or playlists in the Library, then sync.{% endif %}</p>
 {% endif %}
 {% endblock %}
