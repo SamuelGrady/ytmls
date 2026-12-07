@@ -96,7 +96,7 @@ class MetadataEditor:
         return name
 
     def _apply(self, video_id: str, fields: dict[str, object], cover: tuple[bytes, str] | None,
-               reset_cover: bool) -> EditResult:
+               reset_cover: bool, rules=None) -> EditResult:
         row = self.db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
         if row is None:
             raise EditError("Track not found.")
@@ -133,7 +133,7 @@ class MetadataEditor:
         result = EditResult(changed)
         new = self.db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
         if new["status"] == "downloaded" and new["file_path"]:
-            meta = self.engine.meta_for(new)
+            meta = self.engine.meta_for(new, rules)
             path = media.ensure_inside(self.music_dir, Path(new["file_path"]))
             if cover is not None:
                 file_cover = cover
@@ -179,9 +179,11 @@ class MetadataEditor:
         tracks = [r["video_id"] for r in self.db.all(
             "SELECT video_id FROM item_tracks WHERE item_id = ? AND removed_at IS NULL", (item_id,))]
         changed = 0
+        cover = (cover_data, mime) if mime else None
         with self.engine.exclusive():
+            rules = self.engine.layout_rules()
             for vid in tracks:
-                if self._apply(vid, fields, (cover_data, mime) if mime else None, False).changed:
+                if self._apply(vid, fields, cover, False, rules).changed:
                     changed += 1
             if changed:
                 self.engine.rewrite_playlists()

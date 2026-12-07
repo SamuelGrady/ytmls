@@ -616,7 +616,7 @@ class SyncEngine:
         """Songs that belong to an album you sync, so that album is complete in the music folder."""
         return {r["video_id"] for r in self.db.all(self.ALBUM_MEMBERS_SQL)}
 
-    def _layout_rules(self) -> tuple[bool, set[str] | None]:
+    def layout_rules(self) -> tuple[bool, set[str] | None]:
         return self.singles_loose(), (self._album_members() if self.incomplete_loose() else None)
 
     def meta_for(self, t: Any, rules: tuple[bool, set[str] | None] | None = None) -> TrackMeta:
@@ -626,7 +626,7 @@ class SyncEngine:
         are kept out of Albums), or when it only comes from playlists and its album
         isn't one you sync (and incomplete albums are hidden).
         """
-        singles, album_members = rules if rules is not None else self._layout_rules()
+        singles, album_members = rules if rules is not None else self.layout_rules()
         loose = (singles and t["release_type"] in LOOSE_RELEASES) or (
             album_members is not None and t["video_id"] not in album_members)
         return TrackMeta(t["video_id"], t["title"], t["artists"] or "", t["album"] or t["title"],
@@ -659,7 +659,7 @@ class SyncEngine:
 
         Your cover art stays as it is. Returns (files moved, files only retagged).
         """
-        rules = self._layout_rules()
+        rules = self.layout_rules()
         moved = to_loose = refoldered = retagged = 0
         touched: set[Path] = set()
         # Only wanted songs: one waiting for your OK to remove, or kept, stays where it is.
@@ -751,7 +751,7 @@ class SyncEngine:
         with os.fdopen(fd, "w") as fh:
             fh.write(netscape)
         consecutive = 0
-        rules = self._layout_rules()
+        rules = self.layout_rules()
         try:
             for n, t in enumerate(todo, start=1):
                 self.progress = {"phase": "Downloading", "done": n - 1, "total": len(todo), "current": t["title"]}
