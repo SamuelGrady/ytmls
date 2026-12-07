@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -130,6 +132,7 @@ def create_app(
     templates.env.filters["until"] = lambda ts: _until(ts) or ""
     templates.env.filters["clock"] = lambda ts: time.strftime("%H:%M", time.localtime(ts))
     templates.env.filters["datetime"] = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    templates.env.globals["asset"] = asset_url
 
     cookie_store = CookieStore(db, vault)
     engine = SyncEngine(
@@ -319,6 +322,12 @@ def create_app(
             resp.headers["Strict-Transport-Security"] = "max-age=31536000"
         if not request.url.path.startswith("/static"):
             resp.headers["Cache-Control"] = "no-store"
+        elif request.query_params.get("v"):
+            # Versioned URL (see asset_url): the content behind it never changes.
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            # Unversioned: browsers and Cloudflare must check back, so an update shows up at once.
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
     @app.exception_handler(LoginRequired)
@@ -1109,6 +1118,13 @@ def create_app(
         return RedirectResponse("/settings?msg=sessions_revoked", status_code=303)
 
     return app
+
+
+@functools.cache
+def asset_url(name: str) -> str:
+    """URL of a file in static/ with a content hash, so a new release is never served from an old cache."""
+    digest = hashlib.sha256((BASE / "static" / name).read_bytes()).hexdigest()[:12]
+    return f"/static/{name}?v={digest}"
 
 
 def _ago(ts: float | None) -> str:
