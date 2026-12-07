@@ -2,7 +2,7 @@
 {% block title %}Tracks{% endblock %}
 {% block content %}
 <h1>Tracks</h1>
-<p class="muted small">{{ total }} downloaded track{{ 's' if total != 1 }}. Pick one to edit its tags and cover art.</p>
+<p class="muted small">{{ total }} downloaded track{{ 's' if total != 1 }}.</p>
 <form method="get" action="/tracks" class="toolbar">
   <input type="search" name="q" value="{{ q }}" placeholder="Search title, artist or album" aria-label="Search tracks">
   <button>Search</button>

@@ -204,7 +204,7 @@ def test_jellyfin_settings_form_reports_errors(authed):
 def test_security_checklist(authed):
     page = authed.get("/settings").text
     assert "Security checklist" in page
-    assert "Two-factor authentication is on" in page and "Turn it on in the Two-factor section" in page
+    assert "Two-factor authentication is on" in page and "Turn it on above" in page
     tunnel = authed.get("/settings", headers={"X-Forwarded-Proto": "https",
                                               "Cf-Access-Authenticated-User-Email": "me@example.com"}).text
     assert "Use your Cloudflare Tunnel address" not in tunnel

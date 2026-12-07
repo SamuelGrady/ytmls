@@ -4,12 +4,12 @@
 <div class="page-head">
   <div>
     <h1>Library</h1>
-    <p class="muted small">Library read {{ last_refresh|ago }}. Checked items are downloaded on the next sync.</p>
+    <p class="muted small">Updated {{ last_refresh|ago }}. Checked albums and playlists are downloaded.</p>
   </div>
   <div class="actions">
     <form method="post" action="/library/refresh">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <button {% if not has_cookies %}disabled title="Add cookies in Settings first"{% endif %}>Refresh library</button>
+      <button {% if not has_cookies %}disabled title="Connect YouTube Music in Settings first"{% endif %}>Refresh library</button>
     </form>
     <form method="post" action="/sync/now">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -29,19 +29,19 @@
     {% else %}Not synced yet.{% endif %}
     {% if status.next_run %}<span class="muted"> · Next sync {{ status.next_run|until }}</span>{% endif %}
   {% endif %}
-  {% if status.pending_removals %}<span> · <a href="/removals">{{ status.pending_removals }} removal{{ 's' if status.pending_removals != 1 }} waiting for you</a></span>{% endif %}
+  {% if status.pending_removals %}<span> · <a href="/removals">{{ status.pending_removals }} removal{{ 's' if status.pending_removals != 1 }} to review</a></span>{% endif %}
 </div>
 
 {% if error %}<p class="notice err">{{ error }}</p>{% endif %}
 {% if folder_problem %}<p class="notice err"><strong>Can't write to the music folder.</strong> {{ folder_problem }}</p>{% endif %}
 {% if not has_cookies %}
-  <p class="notice">Connect your YouTube Music account in <a href="/settings">Settings</a> to load your library.</p>
+  <p class="notice"><a href="/settings#youtube">Connect YouTube Music</a> to load your library.</p>
 {% endif %}
 
 {% if new_count %}
 <div class="notice new-banner" id="new-banner">
-  <span>{{ new_count }} new item{{ 's' if new_count != 1 }} since you last looked. Check the ones you want to sync.</span>
-  <button class="link" data-review-all data-csrf="{{ csrf }}">Mark all as reviewed</button>
+  <span>{{ new_count }} new since you last looked.</span>
+  <button class="link" data-review-all data-csrf="{{ csrf }}">Mark all seen</button>
 </div>
 {% endif %}
 
@@ -51,10 +51,10 @@
     <button role="tab" class="tab" aria-selected="true" data-filter="all">All</button>
     <button role="tab" class="tab" aria-selected="false" data-filter="album">Albums</button>
     <button role="tab" class="tab" aria-selected="false" data-filter="playlist">Playlists</button>
-    <button role="tab" class="tab" aria-selected="false" data-filter="synced">Syncing</button>
+    <button role="tab" class="tab" aria-selected="false" data-filter="synced">Checked</button>
     {% if new_count %}<button role="tab" class="tab" aria-selected="false" data-filter="new">New</button>{% endif %}
   </div>
-  <input type="search" id="search" placeholder="Search titles or artists" aria-label="Search">
+  <input type="search" id="search" placeholder="Search" aria-label="Search">
 </div>
 
 <ul class="items" id="items" data-csrf="{{ csrf }}">
@@ -81,6 +81,6 @@
 </ul>
 <p class="muted small" id="empty-filter" hidden>Nothing matches.</p>
 {% elif has_cookies %}
-<p class="muted">No items yet. Press Refresh library.</p>
+<p class="muted">Nothing here yet. Press Refresh library.</p>
 {% endif %}
 {% endblock %}

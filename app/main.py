@@ -40,42 +40,40 @@ PRE_COOKIE = "ytmls_pre"
 MAX_COOKIE_UPLOAD = 512 * 1024
 
 MESSAGES = {
-    "track_saved": "Saved. The file's tags were updated.",
-    "album_saved": "Album details saved to every track.",
+    "track_saved": "Saved.",
+    "album_saved": "Album saved.",
     "nothing_changed": "Nothing changed.",
-    "jellyfin_saved": "Jellyfin connection saved.",
-    "jellyfin_removed": "Jellyfin connection removed.",
-    "jellyfin_refresh": "Asked Jellyfin to rescan your libraries.",
-    "cookies_saved": "YouTube Music cookies saved and verified.",
-    "cookies_removed": "YouTube Music cookies removed.",
-    "password_changed": "Password changed. Other sessions were signed out.",
+    "jellyfin_saved": "Connected to Jellyfin.",
+    "jellyfin_removed": "Disconnected from Jellyfin.",
+    "jellyfin_refresh": "Jellyfin is rescanning.",
+    "cookies_saved": "Cookies saved. YouTube Music is connected.",
+    "cookies_removed": "Cookies removed.",
+    "password_changed": "Password changed. Other devices were signed out.",
     "2fa_enabled": "Two-factor authentication is on.",
     "2fa_disabled": "Two-factor authentication is off.",
-    "sessions_revoked": "All other sessions were signed out.",
+    "sessions_revoked": "Signed out everywhere else.",
     "refreshed": "Library refreshed.",
-    "sync_started": "Sync started. This page updates as it runs.",
+    "sync_started": "Sync started.",
     "sync_busy": "A sync is already running.",
-    "sync_saved": "Sync settings saved.",
-    "layout_moved": "Sync settings saved. Songs already downloaded were moved to match, and playlists "
-                    "were updated.",
-    "singles_later": "Sync settings saved. A sync is running, so files already downloaded will be moved "
-                     "at the start of the next sync.",
+    "sync_saved": "Saved.",
+    "layout_moved": "Saved. Existing songs were moved to match.",
+    "singles_later": "Saved. Existing songs will be moved at the start of the next sync.",
     "removals_done": "Done.",
-    "push_test": "Test notification sent to every subscribed device.",
+    "push_test": "Test sent.",
     "push_removed": "Device removed.",
-    "notify_saved": "Notification settings saved.",
-    "lyrics_saved": "Lyrics settings saved.",
-    "lyrics_on": "Lyrics settings saved. The next sync starts looking up lyrics, a few hundred songs per run.",
-    "lyrics_retry": "Songs without lyrics will be looked up again on the next sync.",
-    "lyrics_synced": "Found synced lyrics and saved them next to the song.",
-    "lyrics_plain": "Found plain lyrics (no synced ones) and saved them next to the song.",
-    "lyrics_instrumental": "LRCLIB lists this song as instrumental.",
-    "lyrics_missing": "LRCLIB has no lyrics for this song yet.",
-    "lyrics_own": "This song already has a lyrics file that YTMLS didn't write, so it was left alone.",
-    "lyrics_chosen_synced": "Saved the synced lyrics you picked.",
-    "lyrics_chosen_plain": "Saved the plain lyrics you picked.",
-    "lyrics_chosen_instrumental": "Marked as instrumental. Any lyrics file next to the song was removed.",
-    "lyrics_removed": "Lyrics removed. YTMLS won't look them up again unless you ask.",
+    "notify_saved": "Saved.",
+    "lyrics_saved": "Saved.",
+    "lyrics_on": "Saved. Lyrics are looked up from the next sync on.",
+    "lyrics_retry": "Songs without lyrics will be retried on the next sync.",
+    "lyrics_synced": "Saved synced lyrics.",
+    "lyrics_plain": "Saved plain lyrics. No synced ones were found.",
+    "lyrics_instrumental": "LRCLIB lists this as instrumental.",
+    "lyrics_missing": "No lyrics found.",
+    "lyrics_own": "This song already has your own lyrics file, so it was left alone.",
+    "lyrics_chosen_synced": "Saved synced lyrics.",
+    "lyrics_chosen_plain": "Saved plain lyrics.",
+    "lyrics_chosen_instrumental": "Marked as instrumental.",
+    "lyrics_removed": "Lyrics removed. They won't be looked up again unless you ask.",
 }
 
 CSP = (
@@ -295,7 +293,7 @@ def create_app(
             if not testing_upload:  # a rejected upload is rolled back, not counted against the saved set
                 cookie_store.record_failure(f"Reading the library failed: {exc}")
             raise CookieError(
-                "YouTube Music did not accept the request. The cookies may have expired; export fresh ones."
+                "YouTube Music rejected the cookies. They may have expired. Export new ones."
             ) from exc
         cookie_store.record_ok()
         refreshed = getattr(source, "refreshed_cookies", None)
@@ -334,18 +332,15 @@ def create_app(
     async def _forbidden(request: Request, exc: Forbidden):
         if exc.reason == "no_cookie":
             if settings.cookie_secure and not is_https(request):
-                why = ("Your browser didn't send back its security cookie. This page was opened over plain "
-                       "http, but YTMLS_COOKIE_SECURE is \"true\", so the browser only keeps the cookie on https. "
-                       "Use the https address, or set YTMLS_COOKIE_SECURE to \"auto\".")
+                why = ("This page was opened over http, but YTMLS_COOKIE_SECURE is true, so the security "
+                       "cookie only works over https. Use the https address or set YTMLS_COOKIE_SECURE=auto.")
             else:
-                why = ("Your browser didn't send back its security cookie. Check that cookies are allowed for "
-                       "this site, then reload the page and try again.")
+                why = "Your browser didn't send the security cookie. Allow cookies for this site and reload."
         elif exc.reason == "origin":
-            why = ("The form was sent from a different address than this server expected "
-                   f"({exc.detail}). If you reach YTMLS through a tunnel or proxy, set YTMLS_PUBLIC_URL to the "
-                   "address you use, for example https://music.example.com.")
+            why = (f"The form came from an unexpected address ({exc.detail}). If you use a tunnel or proxy, "
+                   "set YTMLS_PUBLIC_URL to that address.")
         else:
-            why = "The form expired, for example because you signed in again in another tab. Reload and try again."
+            why = "The form expired. Reload the page and try again."
         log.warning("Rejected %s %s: %s %s", request.method, request.url.path, exc.reason, exc.detail)
         back = request.url.path if request.url.path in {"/login", "/setup"} else "/"
         return templates.TemplateResponse(request, "forbidden.html", {"why": why, "back": back}, status_code=403)
@@ -958,21 +953,19 @@ def create_app(
             settings.secret_key_file and not settings.secret_key_file.is_relative_to(settings.data_dir))
         return [
             {"ok": bool(user["totp_enabled"]), "label": "Two-factor authentication is on",
-             "fix": "Turn it on in the Two-factor section below."},
+             "fix": "Turn it on above."},
             {"ok": https, "label": "You're connected over HTTPS",
-             "fix": "Use your Cloudflare Tunnel address rather than plain http."},
+             "fix": "Use your Cloudflare Tunnel address, not plain http."},
             {"ok": access, "label": "Cloudflare Access protects this page",
-             "fix": "Add a Cloudflare Access application for this hostname (Zero Trust → Access → Applications) "
-                    "so only you can reach the sign-in page.", "optional": True},
+             "fix": "Add a Cloudflare Access application for this hostname (Zero Trust → Access → Applications).", "optional": True},
             {"ok": bool(settings.public_url), "label": "YTMLS_PUBLIC_URL is set",
-             "fix": "Set it in compose.yaml to your tunnel address, e.g. https://music.example.com."},
+             "fix": "Set it in compose.yaml to your tunnel address."},
             {"ok": settings.cookie_secure is not False, "label": "Cookies are only sent over HTTPS",
              "fix": "Remove YTMLS_COOKIE_SECURE=false (use auto or true)."},
-            {"ok": settings.trust_proxy_headers, "label": "Lockouts use the real visitor IP from the tunnel",
+            {"ok": settings.trust_proxy_headers, "label": "Lockouts see the real visitor IP",
              "fix": "Set YTMLS_TRUST_PROXY_HEADERS=true and keep the port bound to 127.0.0.1 (or unpublished)."},
             {"ok": separate_key, "label": "Encryption key is kept outside the data folder",
-             "fix": "Optional: set YTMLS_SECRET_KEY_FILE to a Docker secret so backups of /data don't "
-                    "include the key.", "optional": True},
+             "fix": "Set YTMLS_SECRET_KEY_FILE to a Docker secret so backups of /data don't include it.", "optional": True},
         ]
 
     def settings_ctx(request: Request, s: Session, **extra) -> dict[str, Any]:

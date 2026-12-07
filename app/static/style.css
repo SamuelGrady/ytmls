@@ -124,3 +124,4 @@ details.card > summary { margin: 0; }
 pre.lyrics { white-space: pre-wrap; max-height: 24rem; overflow: auto; margin: .5rem 0 0; padding: .6rem .8rem; border-radius: 6px; background: color-mix(in srgb, var(--text) 6%, transparent); }
 .row-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .lyrics-results li { padding: .6rem 0; border-top: 1px solid color-mix(in srgb, var(--text) 12%, transparent); display: grid; gap: .3rem; }
+label.checkbox .hint { display: block; }

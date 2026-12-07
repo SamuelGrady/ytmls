@@ -283,7 +283,7 @@ def test_manual_search_lists_results_and_saves_the_pick(ready, authed):
     assert ("search", "First Song", "Artist A") in FakeLrclib.calls
     # Results with a matching length come first, synced before plain; the live version is last.
     assert page.index("Remaster") < page.index("Album One</span>") < page.index("Live")
-    assert "length matches" in page
+    assert "same length" in page
     csrf = csrf_from(page)
     r = authed.post("/tracks/a1/lyrics/use", data={"csrf_token": csrf, "lrclib_id": "12", "kind": "synced"},
                     follow_redirects=False)

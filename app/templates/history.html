@@ -2,7 +2,6 @@
 {% block title %}History{% endblock %}
 {% block content %}
 <h1>History</h1>
-<p class="muted small">Every change YTMLS makes, and every choice you make, is recorded here.</p>
 <div class="tabs history-filters">
   {% for f in filters %}
   <a class="tab" href="/history{% if f != 'all' %}?kind={{ f }}{% endif %}" aria-selected="{{ 'true' if f == kind else 'false' }}">{{ f|capitalize }}</a>
@@ -34,7 +33,7 @@
     {% endfor %}
   </ol>
   {% endfor %}
-  {% if older %}<p><a href="/history?{% if kind != 'all' %}kind={{ kind }}&amp;{% endif %}before={{ older }}">Older entries →</a></p>{% endif %}
+  {% if older %}<p><a href="/history?{% if kind != 'all' %}kind={{ kind }}&amp;{% endif %}before={{ older }}">Older →</a></p>{% endif %}
 {% else %}
 <p class="muted">Nothing here yet.</p>
 {% endif %}

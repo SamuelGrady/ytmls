@@ -9,14 +9,14 @@
 {% if item.kind == 'album' and tracks %}
 <details class="card">
   <summary>Edit album details</summary>
-  <p class="muted small">Applies to every track of this album and renames the folders to match. Your edits are kept even if YouTube Music changes its info.</p>
+  <p class="muted small">Changes every track in the album. Syncs won't overwrite it.</p>
   <form method="post" action="/items/{{ item.id|urlencode }}/album" enctype="multipart/form-data" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label>Album <input name="album" value="{{ album.album or '' }}" required maxlength="300"></label>
     <label>Album artist <input name="album_artist" value="{{ album.album_artist_names|names(album.album_artist) }}" required maxlength="300">
-      <span class="muted small">Separate several artists with ;. Files go in a folder named after the first one.</span></label>
+      <span class="muted small">Separate artists with ;</span></label>
     <label>Year <input name="year" value="{{ album.year or '' }}" inputmode="numeric" pattern="[0-9]{4}" maxlength="4"></label>
-    <label>Cover art (JPEG or PNG, optional) <input type="file" name="cover" accept="image/jpeg,image/png"></label>
+    <label>Cover (JPEG or PNG) <input type="file" name="cover" accept="image/jpeg,image/png"></label>
     <button class="primary">Save album</button>
   </form>
 </details>
@@ -45,6 +45,6 @@
   </tbody>
 </table>
 {% else %}
-<p class="muted">{% if item.sync_enabled %}Tracks appear after the next sync.{% else %}Turn on sync for this {{ item.kind }} to see its tracks.{% endif %}</p>
+<p class="muted">{% if item.sync_enabled %}Tracks show up after the next sync.{% else %}Check this {{ item.kind }} in the library to sync it.{% endif %}</p>
 {% endif %}
 {% endblock %}

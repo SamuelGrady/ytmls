@@ -117,7 +117,7 @@ def test_totp_enrolment_and_login(authed, app):
     r = authed.post("/settings/2fa/start", data={"csrf_token": csrf})
     assert "<svg" in r.text
     import re
-    secret = re.search(r"Enter this key: <code>([A-Z2-7]+)</code>", r.text).group(1)
+    secret = re.search(r"enter this key: <code>([A-Z2-7]+)</code>", r.text).group(1)
     r = authed.post("/settings/2fa/confirm", data={"csrf_token": csrf, "code": pyotp.TOTP(secret).now()},
                     follow_redirects=False)
     assert r.headers["location"] == "/settings?msg=2fa_enabled"

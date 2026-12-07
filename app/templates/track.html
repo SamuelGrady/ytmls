@@ -9,7 +9,7 @@
     <p class="muted">{{ t.artists }}{% if t.album %} · {{ t.album }}{% endif %}</p>
     {% if t.file_path %}<p><code class="small">{{ t.file_path }}</code></p>{% endif %}
     {% if items %}<p class="small muted">In: {% for i in items %}<a href="/items/{{ i.id|urlencode }}">{{ i.title }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
-    {% if t.meta_locked %}<p class="small"><span class="badge">edited</span> Your edits are kept even if YouTube Music changes this track's info.</p>{% endif %}
+    {% if t.meta_locked %}<p class="small"><span class="badge">edited</span> Syncs won't overwrite your changes.</p>{% endif %}
   </div>
 </div>
 {% if error %}<p class="notice err">{{ error }}</p>{% endif %}
@@ -17,51 +17,51 @@
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
   <label>Title <input name="title" value="{{ t.title }}" required maxlength="300"></label>
   <label>Artists <input name="artists" value="{{ t.artist_names|names(t.artists) }}" maxlength="300">
-    <span class="muted small">Separate several artists with ; so Jellyfin lists each one.</span></label>
+    <span class="muted small">Separate artists with ;</span></label>
   <label>Album <input name="album" value="{{ t.album or '' }}" required maxlength="300"></label>
   <label>Album artist <input name="album_artist" value="{{ t.album_artist_names|names(t.album_artist) }}" required maxlength="300">
-    <span class="muted small">Jellyfin groups albums by this; separate several with ;. The file lives in a folder named after the first one.</span></label>
+    <span class="muted small">Separate artists with ;</span></label>
   <div class="row2">
     <label>Track number <input name="track_number" value="{{ t.track_number or '' }}" inputmode="numeric" pattern="[0-9]{0,3}"></label>
     <label>Year <input name="year" value="{{ t.year or '' }}" inputmode="numeric" pattern="[0-9]{4}" maxlength="4"></label>
   </div>
-  <label>New cover art (JPEG or PNG, optional) <input type="file" name="cover" accept="image/jpeg,image/png"></label>
-  {% if t.custom_cover %}<label class="checkbox"><input type="checkbox" name="reset_cover" value="1"> Go back to the cover from YouTube Music</label>{% endif %}
+  <label>New cover (JPEG or PNG) <input type="file" name="cover" accept="image/jpeg,image/png"></label>
+  {% if t.custom_cover %}<label class="checkbox"><input type="checkbox" name="reset_cover" value="1"> Use the YouTube Music cover</label>{% endif %}
   <button class="primary">Save</button>
 </form>
 {% if t.file_path and t.status == 'downloaded' %}
 <section class="card stack" id="lyrics">
   <h2>Lyrics</h2>
-  <p class="small">{{ lyrics_label|capitalize }}{% if t.lyrics_checked_at %} <span class="muted">· checked {{ t.lyrics_checked_at|ago }}</span>{% endif %}</p>
+  <p class="small">{{ lyrics_label[:1]|upper }}{{ lyrics_label[1:] }}{% if t.lyrics_checked_at %} <span class="muted">· checked {{ t.lyrics_checked_at|ago }}</span>{% endif %}</p>
   {% if lyrics_text %}<details><summary class="small">Show lyrics</summary><pre class="lyrics small">{{ lyrics_text }}</pre></details>{% endif %}
   <div class="row-actions">
     <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <button>{% if t.lyrics_status in ('synced', 'plain') %}Find lyrics again{% else %}Look up lyrics now{% endif %}</button>
+      <button>{% if t.lyrics_status in ('synced', 'plain') %}Look up again{% else %}Look up{% endif %}</button>
     </form>
     {% if t.lyrics_status in ('synced', 'plain', 'own', 'instrumental') %}
     <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics/remove" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <button class="link">Remove lyrics{% if t.lyrics_status == 'own' %} (deletes your lyrics file){% endif %}</button>
+      <button class="link">Remove{% if t.lyrics_status == 'own' %} (deletes your file){% endif %}</button>
     </form>
     {% endif %}
   </div>
 
-  <h3 class="small spaced-sm">Search LRCLIB yourself</h3>
+  <h3 class="small spaced-sm">Search LRCLIB</h3>
   <form method="get" action="/tracks/{{ t.video_id|urlencode }}/lyrics/search#lyrics" class="stack">
     <div class="row2">
       <label>Title <input name="track" value="{{ lyrics_search.track }}" required maxlength="300"></label>
       <label>Artist <input name="artist" value="{{ lyrics_search.artist }}" maxlength="300"></label>
     </div>
-    <label>Album <span class="muted small">(optional; leave empty to search every album)</span>
+    <label>Album <span class="muted small">(optional)</span>
       <input name="album" value="{{ lyrics_search.album }}" maxlength="300"></label>
     <button>Search</button>
   </form>
   {% if lyrics_results is not none %}
     {% if not lyrics_results %}
-    <p class="small muted">Nothing found. Try a shorter title, only the main artist, or an empty album.</p>
+    <p class="small muted">Nothing found. Try a shorter title or clear the album.</p>
     {% else %}
-    <p class="small muted">{{ lyrics_results|length }} result{{ 's' if lyrics_results|length != 1 }}. This song is {{ t.duration|mmss }} long; results within 3 seconds are marked and listed first.{% if t.lyrics_status == 'own' %} Picking one replaces the lyrics file that's already next to the song.{% endif %}</p>
+    <p class="small muted">{{ lyrics_results|length }} result{{ 's' if lyrics_results|length != 1 }}. This song is {{ t.duration|mmss }}.{% if t.lyrics_status == 'own' %} Picking one replaces your lyrics file.{% endif %}</p>
     <ul class="plain lyrics-results">
       {% for r in lyrics_results %}
       <li>
@@ -70,7 +70,7 @@
           {% if r.synced %}<span class="badge">synced</span>{% endif %}
           {% if r.plain %}<span class="badge">plain</span>{% endif %}
           {% if r.instrumental %}<span class="badge">instrumental</span>{% endif %}
-          <span class="{{ '' if r.length_matches else 'muted' }}">{{ r.duration|mmss }}{% if r.length_matches %} ✓ length matches{% elif r.diff is not none %} ({{ '%+d'|format((r.duration or 0) - (t.duration or 0)) }} s){% endif %}</span>
+          <span class="{{ '' if r.length_matches else 'muted' }}">{{ r.duration|mmss }}{% if r.length_matches %} ✓ same length{% elif r.diff is not none %} ({{ '%+d'|format((r.duration or 0) - (t.duration or 0)) }} s){% endif %}</span>
         </div>
         {% if r.preview %}<details><summary class="small">Preview</summary><pre class="lyrics small">{{ r.preview }}</pre></details>{% endif %}
         <div class="row-actions">
