@@ -1013,9 +1013,12 @@ class SyncEngine:
 class Scheduler:
     """Runs the engine every N hours (from settings) and on demand."""
 
-    def __init__(self, engine: SyncEngine, db: Database):
+    def __init__(self, engine: SyncEngine, db: Database, updater: Any = None):
         self.engine = engine
         self.db = db
+        # Keeps yt-dlp current (app.updater.Updater); checked before syncing, so a
+        # sync that's due uses the newest version.
+        self.updater = updater
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._manual = False
@@ -1051,6 +1054,11 @@ class Scheduler:
         # Give the web server a moment to come up before the first run.
         self._stop.wait(30)
         while not self._stop.is_set():
+            if self.updater is not None and self.updater.due():
+                try:
+                    self.updater.check()
+                except Exception:
+                    log.exception("yt-dlp update check crashed")
             due = self.next_run_at()
             if self._manual or (due is not None and time.time() >= due):
                 trigger = "manual" if self._manual else "schedule"

@@ -76,11 +76,17 @@ The **History** page lists every change by day. Expand a sync to see what it dow
 
 ## Updating yt-dlp
 
-If every download starts failing, YouTube probably changed something. Rebuild to get the latest yt-dlp:
+YouTube changes often, and old versions of yt-dlp stop working. YTMLS keeps yt-dlp up to date by itself: every 6 hours, and before a sync, it checks PyPI and installs a newer release into `/data/python` (the image itself stays read-only). The next download uses it, with no restart. **Settings → Downloader updates** shows the version in use and the latest one, and has an **Update now** button, a switch to turn this off, an option for nightly builds (YouTube fixes often land there first), and a way to go back to the image's version.
+
+Rebuilding the image still works too, and is the only way to update everything else:
 
 ```sh
 docker compose build --pull && docker compose up -d
 ```
+
+When the rebuilt image has a yt-dlp at least as new as the downloaded one, YTMLS removes the downloaded copy.
+
+ytmusicapi, which reads your library, isn't updated automatically: it rarely breaks on its own, and new versions can change how YTMLS calls it. Settings shows when a newer one is out; it arrives with a rebuild.
 
 ## Running it on the internet
 

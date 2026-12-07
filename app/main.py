@@ -33,6 +33,7 @@ from .lyrics import LrclibClient, LyricsUnavailable
 from .sync import (DEFAULTS, LYRICS_LABELS, Scheduler, SyncBusy, SyncEngine, SyncSummary, get_option, parse_names,
                    plural)
 from .security import LoginThrottle, Session, SessionStore, Vault
+from .updater import Fetch, RunPip, Updater
 from .ytauth import CookieStore
 from .ytm import CookieError, LibrarySource, ReadOnlyYTMusic, parse_cookies
 
@@ -78,6 +79,10 @@ MESSAGES = {
     "lyrics_chosen_plain": "Saved plain lyrics.",
     "lyrics_chosen_instrumental": "Marked as instrumental.",
     "lyrics_removed": "Lyrics removed. They won't be looked up again unless you ask.",
+    "ytdlp_saved": "Saved.",
+    "ytdlp_checking": "Checking for a newer yt-dlp. Reload this page in a minute to see the result.",
+    "ytdlp_busy": "A check is already running.",
+    "ytdlp_reset": "Went back to the yt-dlp built into the image, and turned automatic updates off.",
 }
 
 CSP = (
@@ -119,6 +124,8 @@ def create_app(
     start_scheduler: bool = True,
     push_sender: Callable[..., Any] | None = None,
     lyrics_client: LrclibClient | None = None,
+    pypi_fetch: Fetch | None = None,
+    run_pip: RunPip | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -142,7 +149,10 @@ def create_app(
         db, settings.music_dir, settings.data_dir / "tmp", cookie_store, ytm_factory,
         downloader or YtDlpDownloader(), lyrics_client=lyrics_client,
     )
-    scheduler = Scheduler(engine, db)
+    updater = Updater(db, settings.data_dir, engine.exclusive, fetch=pypi_fetch, run_pip=run_pip)
+    # Before anything imports yt_dlp, so a newer downloaded copy wins over the image's.
+    updater.activate()
+    scheduler = Scheduler(engine, db, updater)
     notifier = Notifier(db, vault, settings.vapid_subject, sender=push_sender, background=push_sender is None)
     cookie_store.on_expired = notifier.cookies_expired
 
@@ -172,6 +182,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.engine = engine
     app.state.scheduler = scheduler
+    app.state.updater = updater
     app.state.notifier = notifier
     app.state.jellyfin = jellyfin
     app.state.editor = editor
@@ -663,6 +674,33 @@ def create_app(
         db.log_event("lyrics", f"Asked to look up lyrics again for {plural(n, 'song')}")
         return RedirectResponse("/settings?msg=lyrics_retry#lyrics", status_code=303)
 
+    @app.post("/settings/ytdlp")
+    def settings_ytdlp(request: Request, csrf_token: str = Form(""), auto: str = Form(""), nightly: str = Form("")):
+        require_form(request, csrf_token)
+        db.set_setting("ytdlp_auto_update", "1" if auto else "0")
+        db.set_setting("ytdlp_nightly", "1" if nightly else "0")
+        db.log_event("settings", f"Automatic yt-dlp updates {'on' if auto else 'off'}"
+                                 + (", nightly builds" if auto and nightly else ""))
+        return RedirectResponse("/settings?msg=ytdlp_saved#ytdlp", status_code=303)
+
+    @app.post("/settings/ytdlp/update")
+    def settings_ytdlp_update(request: Request, csrf_token: str = Form("")):
+        require_form(request, csrf_token)
+        started = updater.check_in_background()
+        return RedirectResponse(f"/settings?msg={'ytdlp_checking' if started else 'ytdlp_busy'}#ytdlp",
+                                status_code=303)
+
+    @app.post("/settings/ytdlp/reset")
+    def settings_ytdlp_reset(request: Request, csrf_token: str = Form("")):
+        s = require_form(request, csrf_token)
+        try:
+            updater.reset()
+        except SyncBusy:
+            return render(request, "settings.html", settings_ctx(request, s, ytdlp_error=SYNC_BUSY), 409)
+        # Otherwise the next check would install the newest version again.
+        db.set_setting("ytdlp_auto_update", "0")
+        return RedirectResponse("/settings?msg=ytdlp_reset#ytdlp", status_code=303)
+
     # ------------------------------------------------------------ push notifications
 
     @app.get("/sw.js")
@@ -973,6 +1011,7 @@ def create_app(
             "other_sessions": sessions.count_for_user(s.user_id) - 1,
             "sync": {k: cfg.get(k, v) for k, v in DEFAULTS.items()},
             "lyrics_counts": engine.lyrics_counts(),
+            "ytdlp": updater.status(),
             "push_subs": notifier.subscriptions(),
             "notify_quiet": cfg.get("notify_quiet_unchanged") == "1",
             "jellyfin_url": cfg.get("jellyfin_url"),
