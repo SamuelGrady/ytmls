@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Tracks{% endblock %}
 {% block content %}
-{% set lyric_badge = {"synced": ("synced", "ok", "Synced lyrics saved as .lrc"),
-                      "plain": ("plain", "ok", "Plain lyrics saved as .txt"),
-                      "own": ("own file", "ok", "A lyrics file was already next to the song"),
-                      "instrumental": ("instrumental", "", "LRCLIB marks this song as instrumental"),
-                      "missing": ("not found", "", "LRCLIB has no lyrics for this song yet"),
+{% set lyric_badge = {"synced": ("synced", "ok", "Synced lyrics (.lrc)"),
+                      "plain": ("plain", "ok", "Plain lyrics (.txt)"),
+                      "own": ("own file", "ok", "Your own lyrics file"),
+                      "instrumental": ("instrumental", "", "Instrumental on LRCLIB"),
+                      "missing": ("not found", "", "Not found on LRCLIB"),
                       "error": ("error", "warn", "LRCLIB couldn't be reached"),
-                      "none": ("off", "", "You removed the lyrics, so YTMLS won't look again")} %}
+                      "none": ("removed", "", "You removed the lyrics")} %}
 <div class="page-head">
   <div>
     <h1>Tracks</h1>
-    <p class="muted small">{{ v.total }} track{{ 's' if v.total != 1 }}{% if tq.filtered or tq.status != 'all' %} match{{ 'es' if v.total == 1 }}{% endif %}. Pick one to edit its tags, cover art or lyrics.</p>
+    <p class="muted small">{{ v.total }} track{{ 's' if v.total != 1 }}{% if tq.filtered or tq.status != 'all' %} match{{ 'es' if v.total == 1 }}{% endif %}.</p>
   </div>
 </div>
 
@@ -58,7 +58,7 @@
     </select></label>
   <div class="filter-actions">
     <button class="primary">Apply</button>
-    {% if tq.filtered or tq.status != 'all' %}<a href="/tracks" class="small">Clear all</a>{% endif %}
+    {% if tq.filtered or tq.status != 'all' %}<a href="/tracks" class="small">Clear filters</a>{% endif %}
   </div>
 </form>
 
@@ -99,7 +99,7 @@
       <div class="sub muted">{% if t.release_type and t.release_type != 'album' %}<a class="filter-link" href="{{ tq.url(release=t.release_type) }}">{{ T.RELEASES[t.release_type][0] if t.release_type in T.RELEASES else t.release_type }}</a>{% if t.track_number or t.year %} · {% endif %}{% endif %}{% if t.track_number %}#{{ t.track_number }}{% endif %}{% if t.track_number and t.year %} · {% endif %}{{ t.year or '' }}</div>
     </td>
     <td>
-      {% if t.removal_pending %}<a class="badge warn" href="/removals" title="A removal is waiting for you to confirm">removal waiting</a>
+      {% if t.removal_pending %}<a class="badge warn" href="/removals" title="Waiting for you on the Removals page">removal waiting</a>
       {% elif t.status == 'downloaded' %}<span class="badge ok">downloaded</span>
       {% elif t.status == 'failed' %}<span class="badge warn" title="{{ t.error }}">failed</span>
         <form method="post" action="/tracks/{{ t.video_id|urlencode }}/retry" class="inline">
@@ -130,6 +130,6 @@
 </nav>
 {% endif %}
 {% else %}
-<p class="muted">{% if tq.filtered or tq.status != 'all' %}No tracks match these filters. <a href="/tracks">Clear all</a>{% else %}No tracks yet. Check albums or playlists in the Library and run a sync.{% endif %}</p>
+<p class="muted">{% if tq.filtered or tq.status != 'all' %}Nothing matches. <a href="/tracks">Clear filters</a>{% else %}No tracks yet. Check albums or playlists in the Library, then sync.{% endif %}</p>
 {% endif %}
 {% endblock %}

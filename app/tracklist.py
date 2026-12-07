@@ -28,11 +28,11 @@ LYRICS: dict[str, tuple[str, str]] = {
     "has": ("Has lyrics", "t.lyrics_status IN ('synced', 'plain', 'own')"),
     "synced": ("Synced (.lrc)", "t.lyrics_status = 'synced'"),
     "plain": ("Plain (.txt)", "t.lyrics_status = 'plain'"),
-    "own": ("Own lyrics file", "t.lyrics_status = 'own'"),
+    "own": ("Your own file", "t.lyrics_status = 'own'"),
     "instrumental": ("Instrumental", "t.lyrics_status = 'instrumental'"),
     "missing": ("Not on LRCLIB", "t.lyrics_status = 'missing'"),
     "error": ("Lookup failed", "t.lyrics_status = 'error'"),
-    "none": ("Removed by you", "t.lyrics_status = 'none'"),
+    "none": ("Removed", "t.lyrics_status = 'none'"),
     "unchecked": ("Not looked up yet", "t.lyrics_status IS NULL"),
 }
 
@@ -53,7 +53,7 @@ FORMATS: dict[str, tuple[str, str]] = {
 }
 
 EDITED: dict[str, tuple[str, str]] = {
-    "yes": ("Edited by you", "(t.meta_locked = 1 OR t.custom_cover IS NOT NULL)"),
+    "yes": ("Edited", "(t.meta_locked = 1 OR t.custom_cover IS NOT NULL)"),
     "no": ("Not edited", "(t.meta_locked = 0 AND t.custom_cover IS NULL)"),
 }
 

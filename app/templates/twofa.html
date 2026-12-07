@@ -2,8 +2,8 @@
 {% block title %}Two-factor code{% endblock %}
 {% block content %}
 <div class="card">
-  <h1>Enter your code</h1>
-  <p class="muted">Open your authenticator app and enter the 6-digit code for YTMLS.</p>
+  <h1>Two-factor code</h1>
+  <p class="muted">Enter the 6-digit code from your authenticator app.</p>
   {% if error %}<p class="notice err">{{ error }}</p>{% endif %}
   <form method="post" action="/login/2fa" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">

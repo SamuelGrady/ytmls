@@ -159,3 +159,4 @@ a.badge { text-decoration: none; }
   form.filters label:not(.grow) { flex: 1 1 45%; }
   form.filters select { max-width: none; width: 100%; }
 }
+label.checkbox .hint { display: block; }

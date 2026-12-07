@@ -54,8 +54,8 @@ LYRICS_ERROR_RETRY_SECONDS = 86400
 LYRICS_MAX_UNAVAILABLE = 3
 LYRICS_LABELS = {
     "synced": "synced lyrics", "plain": "plain lyrics", "instrumental": "instrumental",
-    "missing": "nothing on LRCLIB yet", "own": "has its own lyrics file", "error": "LRCLIB couldn't be reached",
-    "none": "no lyrics (you removed them, so YTMLS won't look again)",
+    "missing": "not found on LRCLIB", "own": "your own lyrics file", "error": "LRCLIB couldn't be reached",
+    "none": "removed",
 }
 
 # Release types that "Keep singles out of Albums" stores loose in the artist folder.

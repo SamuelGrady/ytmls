@@ -31,7 +31,7 @@
         }
       } catch (e) {
         box.checked = !box.checked;
-        alert("Couldn't save that change. Check your connection and try again.");
+        alert("Couldn't save. Check your connection and try again.");
       } finally {
         li.classList.remove("saving");
       }
@@ -122,11 +122,11 @@ document.querySelectorAll("[data-confirm]").forEach((btn) => {
   function say(msg) { status.textContent = msg; }
 
   if (!window.isSecureContext) {
-    say("Notifications need HTTPS. Open YTMLS through your Cloudflare Tunnel address to turn them on.");
+    say("Notifications need HTTPS. Open YTMLS through its https address.");
     return;
   }
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-    say("This browser doesn't support push notifications. On iPhone or iPad, add YTMLS to your Home Screen first.");
+    say("This browser can't do notifications. On iPhone or iPad, add YTMLS to your Home Screen first.");
     return;
   }
 
@@ -141,9 +141,9 @@ document.querySelectorAll("[data-confirm]").forEach((btn) => {
       const { sub } = await current();
       enable.hidden = !!sub;
       disable.hidden = !sub;
-      say(sub ? "This device gets notifications." : (Notification.permission === "denied"
-        ? "Notifications are blocked for this site in your browser settings."
-        : "This device doesn't get notifications yet."));
+      say(sub ? "On for this device." : (Notification.permission === "denied"
+        ? "Blocked in your browser settings."
+        : "Off for this device."));
     } catch (e) { say("Couldn't check notification status: " + e.message); }
   }
 

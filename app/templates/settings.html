@@ -3,46 +3,29 @@
 {% block content %}
 <h1>Settings</h1>
 
-<section class="card" id="checklist">
-  <h2>Security checklist</h2>
-  <p class="muted small">Since this dashboard is on the internet, check these off. Items marked optional are extra layers.</p>
-  <ul class="checklist">
-    {% for c in checklist %}
-    <li class="{{ 'ok' if c.ok else ('opt' if c.optional else 'todo') }}">
-      <span class="mark" aria-hidden="true">{{ '✓' if c.ok else ('○' if c.optional else '!') }}</span>
-      <span><strong>{{ c.label }}</strong>{% if c.optional and not c.ok %} <span class="muted small">(optional)</span>{% endif %}
-      {% if not c.ok %}<br><span class="muted small">{{ c.fix }}</span>{% endif %}</span>
-    </li>
-    {% endfor %}
-  </ul>
-</section>
-
 <section class="card" id="youtube">
   <h2>YouTube Music account</h2>
-  <p class="muted small">YTMLS only reads your library. It never changes anything on your YouTube or Google account. Cookies are stored encrypted.</p>
+  <p class="muted small">Read-only. YTMLS never changes anything in your account. Cookies are stored encrypted.</p>
   {% if has_cookies %}
-    <p>Status: {% if ytm_status == 'ok' and not ytm_fail_streak %}<span class="badge ok">Connected</span>{% elif ytm_status == 'ok' %}<span class="badge warn">Last check failed, retrying</span>{% else %}<span class="badge warn">Needs new cookies</span>{% endif %}
-       <span class="muted small">Uploaded {{ cookies_saved_at|ago }}{% if cookies_refreshed_at %}, last refreshed by YouTube {{ cookies_refreshed_at|ago }}{% endif %}{% if ytm_last_check %}, last checked {{ ytm_last_check|ago }}{% endif %}.</span></p>
+    <p>Status: {% if ytm_status == 'ok' and not ytm_fail_streak %}<span class="badge ok">Connected</span>{% elif ytm_status == 'ok' %}<span class="badge warn">Last check failed, will retry</span>{% else %}<span class="badge warn">Needs new cookies</span>{% endif %}
+       <span class="muted small">Added {{ cookies_saved_at|ago }}{% if cookies_refreshed_at %} · refreshed {{ cookies_refreshed_at|ago }}{% endif %}{% if ytm_last_check %} · checked {{ ytm_last_check|ago }}{% endif %}</span></p>
     {% if ytm_fail_streak and ytm_last_error %}<p class="muted small">Last problem: {{ ytm_last_error }}</p>{% endif %}
-    <p class="muted small">YTMLS checks the sign-in about once an hour with a small read-only request and saves the refreshed cookies YouTube sends back, so the session stays alive on its own. If YouTube ever stops accepting it, you'll get a notification.</p>
   {% endif %}
   {% if yt_error %}<p class="notice err">{{ yt_error }}</p>{% endif %}
   <details {% if not has_cookies or yt_error or ytm_status not in (none, 'ok') %}open{% endif %}>
     <summary>{{ 'Replace cookies' if has_cookies else 'Add cookies' }}</summary>
-    <p class="small"><strong>How to export cookies that last.</strong> The usual reason cookies stop working after a day is that the browser you exported from keeps using the same session. Google then gives the browser new cookie values and the exported copy stops working. Exporting from a private window that you then close leaves YTMLS as the only user of that session.</p>
     <ol class="small">
-      <li>Open a new private/incognito window. Close any other private windows first.</li>
-      <li>Sign in at <code>music.youtube.com</code> in that window.</li>
-      <li>In the same tab, go to <code>https://music.youtube.com/robots.txt</code>. This plain page doesn't run YouTube's scripts, so the cookies don't change while you export.</li>
-      <li>Export cookies for <code>music.youtube.com</code> in Netscape <code>cookies.txt</code> format, for example with the "Get cookies.txt LOCALLY" extension. You may need to allow the extension in private windows.</li>
-      <li>Close the private window right away, <strong>without signing out</strong>. Signing out would end the session YTMLS is about to use.</li>
-      <li>Upload the file or paste its contents below. A raw <code>Cookie:</code> header copied from your browser's network tab also works, but a <code>cookies.txt</code> file lasts longer.</li>
+      <li>Open a private window (close any others first) and sign in at <code>music.youtube.com</code>.</li>
+      <li>In the same tab, go to <code>music.youtube.com/robots.txt</code>.</li>
+      <li>Export the cookies in <code>cookies.txt</code> format, for example with the "Get cookies.txt LOCALLY" extension.</li>
+      <li>Close the private window. Don't sign out.</li>
+      <li>Upload the file below.</li>
     </ol>
-    <p class="muted small">Your normal browser windows stay signed in as usual. Each sign-in is its own session, so YouTube in your normal browser doesn't affect this one.</p>
+    <p class="muted small">Cookies from your everyday browser stop working within a day. A private window you close keeps them working.</p>
     <form method="post" action="/settings/youtube" enctype="multipart/form-data" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <label>cookies.txt file <input type="file" name="cookies_file" accept=".txt,text/plain"></label>
-      <label>or paste <textarea name="cookies_text" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
+      <label>cookies.txt <input type="file" name="cookies_file" accept=".txt,text/plain"></label>
+      <label>Or paste it <textarea name="cookies_text" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
       <button class="primary">Save and test</button>
     </form>
   </details>
@@ -60,38 +43,35 @@
   <form method="post" action="/settings/sync" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label>Sync every (hours) <input type="number" name="interval" min="1" max="48" step="0.5" value="{{ sync.sync_interval_hours }}"></label>
-    <p class="muted small">Songs are saved in the best quality YouTube Music offers your account, exactly as it sends them, with no re-encoding. Without Premium that's Opus at about 160 kbps (.opus files). Jellyfin plays these and converts them on the fly for any player that can't.</p>
     <label class="checkbox"><input type="checkbox" name="premium" value="1" {% if sync.premium_quality == '1' %}checked{% endif %}>
-      Premium quality: ask for the 256 kbps streams (Opus, or AAC as .m4a) that Premium accounts get. Without Premium it falls back to the best stream offered.</label>
+      <span>Premium quality (256 kbps)<span class="muted small hint">Only works with YouTube Premium. Otherwise you get about 160 kbps Opus.</span></span></label>
     <label class="checkbox"><input type="checkbox" name="singles" value="1" {% if sync.singles_loose == '1' %}checked{% endif %}>
-      Keep singles out of Jellyfin's Albums: save songs YouTube Music lists as a Single, and playlist songs with no album, straight into the artist's folder (Artist/Title.opus) with no album tag. EPs and albums keep their own folders.</label>
+      <span>Keep singles out of Albums<span class="muted small hint">Singles and songs with no album go straight in the artist's folder, without an album tag.</span></span></label>
     <label class="checkbox"><input type="checkbox" name="incomplete" value="1" {% if sync.incomplete_loose == '1' %}checked{% endif %}>
-      Hide incomplete albums: songs that only come from your playlists, whose album you don't sync, are saved straight into the artist's folder the same way, so Jellyfin doesn't show a one- or two-song album for them. Check the album in your library and its songs move into a full album folder.</label>
-    <p class="muted small">Changing these moves the songs you already have and updates your playlists. YTMLS also puts a small artist.nfo file in those artist folders, because Jellyfin would otherwise show an artist you only have singles from as one album named after the artist.</p>
-    <label>Most downloads per run <input type="number" name="max_per_run" min="1" max="2000" value="{{ sync.max_downloads_per_run }}"></label>
-    <p class="muted small">Spreading a large first sync over several runs is gentler on your account.</p>
+      <span>Hide incomplete albums<span class="muted small hint">Playlist songs from albums you don't sync go in the artist's folder too, so Jellyfin doesn't show one-song albums.</span></span></label>
+    <p class="muted small">Changing these moves songs you already have.</p>
+    <label>Max downloads per sync <input type="number" name="max_per_run" min="1" max="2000" value="{{ sync.max_downloads_per_run }}"></label>
     <button class="primary">Save</button>
   </form>
 </section>
 
 <section class="card" id="lyrics">
   <h2>Lyrics</h2>
-  <p class="muted small">Optional. YTMLS can look up each song on <a href="https://lrclib.net" rel="noopener noreferrer" target="_blank">LRCLIB</a>, a free lyrics database, and save what it finds next to the song: <code>Song.lrc</code> for synced lyrics that scroll along as the song plays, or <code>Song.txt</code> for plain text. Jellyfin 10.9 and later shows both. Synced lyrics are always preferred.</p>
-  <p class="muted small">The lookup uses what YTMLS knows and Jellyfin doesn't: the song's real album even when it's filed loose as a single, every artist on their own, and the exact length. Songs you already have are filled in over the next few syncs, a few hundred per run, at about one request a second. Songs with nothing on LRCLIB are checked again after 30 days. A lyrics file that YTMLS didn't write is never replaced.</p>
+  <p class="muted small">Saves lyrics from <a href="https://lrclib.net" rel="noopener noreferrer" target="_blank">LRCLIB</a> next to each song as <code>.lrc</code> (synced) or <code>.txt</code> (plain). Lyrics files you added yourself are left alone.</p>
   <form method="post" action="/settings/lyrics" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label class="checkbox"><input type="checkbox" name="enabled" value="1" {% if sync.lyrics_enabled == '1' %}checked{% endif %}>
-      Download lyrics from LRCLIB</label>
+      Download lyrics</label>
     <label class="checkbox"><input type="checkbox" name="plain" value="1" {% if sync.lyrics_plain == '1' %}checked{% endif %}>
-      Save plain lyrics when there are no synced ones</label>
+      Use plain lyrics when there are no synced ones</label>
     <button class="primary">Save</button>
   </form>
   {% if sync.lyrics_enabled == '1' %}
   {% set c = lyrics_counts %}
-  <p class="small spaced-sm">Synced: {{ c.get('synced', 0) }} · Plain: {{ c.get('plain', 0) }} · Instrumental: {{ c.get('instrumental', 0) }} · Nothing found: {{ c.get('missing', 0) }}{% if c.get('own') %} · Own lyrics files: {{ c.own }}{% endif %}{% if c.get('error') %} · Lookup failed: {{ c.error }}{% endif %} · Not looked up yet: {{ c.get('unchecked', 0) }}</p>
+  <p class="small spaced-sm">Synced: {{ c.get('synced', 0) }} · Plain: {{ c.get('plain', 0) }} · Instrumental: {{ c.get('instrumental', 0) }} · Not found: {{ c.get('missing', 0) }}{% if c.get('own') %} · Your own files: {{ c.own }}{% endif %}{% if c.get('error') %} · Failed: {{ c.error }}{% endif %} · Not looked up yet: {{ c.get('unchecked', 0) }}</p>
   {% if c.get('missing') or c.get('error') %}
   <form method="post" action="/settings/lyrics/retry" class="inline">
-    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Look again for songs without lyrics</button>
+    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Retry songs without lyrics</button>
   </form>
   {% endif %}
   {% endif %}
@@ -99,46 +79,46 @@
 
 <section class="card" id="notifications">
   <h2>Notifications</h2>
-  <p class="muted small">You'll get a browser notification when something new shows up in your library (so you can decide whether to sync it), after every sync with a short summary, and when a sync fails.</p>
+  <p class="muted small">For new library items, sync results and failures.</p>
   <div id="push-box" data-csrf="{{ csrf }}">
     <p id="push-status" class="small">Checking this device…</p>
     <button id="push-enable" class="primary" hidden>Turn on for this device</button>
     <button id="push-disable" hidden>Turn off for this device</button>
   </div>
   {% if push_subs %}
-  <h3 class="small spaced-sm">Subscribed devices</h3>
+  <h3 class="small spaced-sm">Devices</h3>
   <ul class="plain">
     {% for d in push_subs %}
-    <li>{{ d.label or 'Device' }} <span class="muted small">· added {{ d.created_at|ago }}{% if d.last_ok %} · last delivered {{ d.last_ok|ago }}{% endif %}{% if d.failures %} · {{ d.failures }} failed deliveries{% endif %}</span>
+    <li>{{ d.label or 'Device' }} <span class="muted small">· added {{ d.created_at|ago }}{% if d.last_ok %} · last delivered {{ d.last_ok|ago }}{% endif %}{% if d.failures %} · {{ d.failures }} failed{% endif %}</span>
       <form method="post" action="/settings/push/remove" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="sub_id" value="{{ d.id }}">
         <button class="link">remove</button></form></li>
     {% endfor %}
   </ul>
   <form method="post" action="/settings/push/test" class="inline">
-    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Send a test notification</button>
+    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Send test</button>
   </form>
   {% endif %}
   <form method="post" action="/settings/notifications" class="stack spaced-sm">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label class="checkbox"><input type="checkbox" name="quiet" value="1" {% if notify_quiet %}checked{% endif %}>
-      Skip the after-sync notification when nothing changed</label>
+      Don't notify when a sync changed nothing</label>
     <button>Save</button>
   </form>
 </section>
 
 <section class="card" id="jellyfin">
   <h2>Jellyfin</h2>
-  <p class="muted small">Optional. YTMLS can ask Jellyfin to rescan right after it adds, edits or deletes files, so changes show up without waiting for Jellyfin's own schedule.</p>
+  <p class="muted small">Optional. Lets YTMLS tell Jellyfin to rescan when files change.</p>
   {% if jf_error %}<p class="notice err">{{ jf_error }}</p>{% endif %}
   {% if jellyfin_last and not jellyfin_last.ok %}<p class="notice err">Last rescan failed: {{ jellyfin_last.error }}</p>{% endif %}
   <form method="post" action="/settings/jellyfin" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
-    <label>Jellyfin address <input name="url" value="{{ jellyfin_url or '' }}" placeholder="http://jellyfin:8096" required></label>
-    <label>API key {% if jellyfin_has_key %}<span class="muted small">(saved; leave blank to keep it)</span>{% endif %}
-      <input name="api_key" autocomplete="off" {% if not jellyfin_has_key %}required{% endif %}>
-      <span class="muted small">Create one in Jellyfin: Dashboard → API Keys → +.</span></label>
-    <label class="checkbox"><input type="checkbox" name="auto" value="1" {% if jellyfin_auto %}checked{% endif %}> Rescan automatically after changes</label>
+    <label>Address <input name="url" value="{{ jellyfin_url or '' }}" placeholder="http://jellyfin:8096" required></label>
+    <label>API key {% if jellyfin_has_key %}<span class="muted small">(saved)</span>{% endif %}
+      <input name="api_key" autocomplete="off" {% if jellyfin_has_key %}placeholder="Leave blank to keep"{% else %}required{% endif %}>
+      <span class="muted small">Jellyfin Dashboard → API Keys</span></label>
+    <label class="checkbox"><input type="checkbox" name="auto" value="1" {% if jellyfin_auto %}checked{% endif %}> Rescan after changes</label>
     <button class="primary">Save and test</button>
   </form>
   {% if jellyfin_url and jellyfin_has_key %}
@@ -166,7 +146,7 @@
   <h2>Two-factor authentication</h2>
   {% if totp_error %}<p class="notice err">{{ totp_error }}</p>{% endif %}
   {% if user.totp_enabled %}
-    <p><span class="badge ok">On</span> Sign-in asks for a code from your authenticator app.</p>
+    <p><span class="badge ok">On</span></p>
     <form method="post" action="/settings/2fa/disable" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
@@ -174,9 +154,9 @@
       <button class="danger">Turn off</button>
     </form>
   {% elif totp_setup %}
-    <p>Scan this with your authenticator app, then enter the code it shows.</p>
+    <p>Scan this with your authenticator app and enter the code.</p>
     <div class="qr">{{ totp_setup.qr|safe }}</div>
-    <p class="small muted">Can't scan? Enter this key: <code>{{ totp_setup.secret }}</code></p>
+    <p class="small muted">Or enter this key: <code>{{ totp_setup.secret }}</code></p>
     {% if totp_setup.error %}<p class="notice err">{{ totp_setup.error }}</p>{% endif %}
     <form method="post" action="/settings/2fa/confirm" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -184,10 +164,10 @@
       <button class="primary">Turn on</button>
     </form>
   {% else %}
-    <p class="muted">Strongly recommended, since the dashboard is reachable from the internet.</p>
+    <p class="muted">Recommended.</p>
     <form method="post" action="/settings/2fa/start">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <button class="primary">Set up two-factor</button>
+      <button class="primary">Set up</button>
     </form>
   {% endif %}
 </section>
@@ -199,5 +179,19 @@
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <button {% if not other_sessions %}disabled{% endif %}>Sign out everywhere else</button>
   </form>
+</section>
+
+<section class="card" id="checklist">
+  <h2>Security checklist</h2>
+  <p class="muted small">For the connection you're using now.</p>
+  <ul class="checklist">
+    {% for c in checklist %}
+    <li class="{{ 'ok' if c.ok else ('opt' if c.optional else 'todo') }}">
+      <span class="mark" aria-hidden="true">{{ '✓' if c.ok else ('○' if c.optional else '!') }}</span>
+      <span><strong>{{ c.label }}</strong>{% if c.optional and not c.ok %} <span class="muted small">(optional)</span>{% endif %}
+      {% if not c.ok %}<br><span class="muted small">{{ c.fix }}</span>{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
 </section>
 {% endblock %}

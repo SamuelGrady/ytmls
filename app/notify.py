@@ -147,13 +147,12 @@ class Notifier:
         n = len(titles)
         shown = ", ".join(titles[:5]) + (f" and {n - 5} more" if n > 5 else "")
         self.send(f"{n} new item{'s' if n != 1 else ''} in your library",
-                  f"{shown}. Open YTMLS to choose whether to sync {'them' if n != 1 else 'it'}.",
+                  f"{shown}.",
                   "/?filter=new", tag="ytmls-new")
 
     def cookies_expired(self, reason: str) -> None:
         self.send("YouTube Music sign-in expired",
-                  "YouTube stopped accepting the saved cookies, so syncing is paused. "
-                  "Open Settings to upload fresh ones.",
+                  "Syncing is paused. Upload new cookies in Settings.",
                   "/settings#youtube", tag="ytmls-cookies")
 
     def sync_finished(self, status: str, headline: str, details: list[str], removals: int, error: str | None,
