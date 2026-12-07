@@ -489,11 +489,10 @@ def create_app(
     def library_page(request: Request):
         s = require(request)
         items = db.all(
-            "SELECT li.*, "
-            "(SELECT COUNT(*) FROM item_tracks it JOIN tracks t ON t.video_id = it.video_id "
-            " WHERE it.item_id = li.id AND it.removed_at IS NULL AND t.status = 'downloaded') AS downloaded, "
-            "(SELECT COUNT(*) FROM item_tracks it WHERE it.item_id = li.id AND it.removed_at IS NULL) AS known "
-            "FROM library_items li ORDER BY li.removed_at IS NOT NULL, li.kind DESC, li.title COLLATE NOCASE")
+            "SELECT li.*, COUNT(it.video_id) AS known, COUNT(CASE WHEN t.status = 'downloaded' THEN 1 END) AS downloaded "
+            "FROM library_items li LEFT JOIN item_tracks it ON it.item_id = li.id AND it.removed_at IS NULL "
+            "LEFT JOIN tracks t ON t.video_id = it.video_id GROUP BY li.id "
+            "ORDER BY li.removed_at IS NOT NULL, li.kind DESC, li.title COLLATE NOCASE")
         last = db.get_setting("library_last_refresh")
         return render(request, "library.html", {
             "s": s, "items": items, "csrf": s.csrf_token,

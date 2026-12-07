@@ -159,6 +159,11 @@ MIGRATIONS: list[str] = [
     ALTER TABLE tracks ADD COLUMN lyrics_status TEXT;
     ALTER TABLE tracks ADD COLUMN lyrics_checked_at REAL;
     """,
+    # 8: indexes for file-name clash checks and the "removal waiting" lookups on the Tracks page
+    """
+    CREATE INDEX idx_tracks_file_path ON tracks(file_path);
+    CREATE INDEX idx_removals_ref ON removals(ref) WHERE decision IS NULL;
+    """,
 ]
 
 

@@ -607,17 +607,12 @@ class SyncEngine:
     def incomplete_loose(self) -> bool:
         return get_option(self.db, "incomplete_loose") == "1"
 
-    ALBUM_MEMBERS_SQL = (
-        "SELECT DISTINCT it.video_id FROM item_tracks it JOIN library_items li ON li.id = it.item_id "
-        "WHERE li.kind = 'album' AND li.sync_enabled = 1 AND li.removed_at IS NULL AND it.removed_at IS NULL"
-    )
-
-    def _album_members(self) -> set[str]:
-        """Songs that belong to an album you sync, so that album is complete in the music folder."""
-        return {r["video_id"] for r in self.db.all(self.ALBUM_MEMBERS_SQL)}
-
     def layout_rules(self) -> tuple[bool, set[str] | None]:
-        return self.singles_loose(), (self._album_members() if self.incomplete_loose() else None)
+        """(singles kept loose, songs of albums you sync, or None when incomplete albums are shown)."""
+        if not self.incomplete_loose():
+            return self.singles_loose(), None
+        album_members = {r["video_id"] for r in self.db.all(self.WANTED_SQL + " AND li.kind = 'album'")}
+        return self.singles_loose(), album_members
 
     def meta_for(self, t: Any, rules: tuple[bool, set[str] | None] | None = None) -> TrackMeta:
         """Build the metadata a track's file should have, from its database row.
