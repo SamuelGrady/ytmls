@@ -55,6 +55,7 @@ LYRICS_MAX_UNAVAILABLE = 3
 LYRICS_LABELS = {
     "synced": "synced lyrics", "plain": "plain lyrics", "instrumental": "instrumental",
     "missing": "nothing on LRCLIB yet", "own": "has its own lyrics file", "error": "LRCLIB couldn't be reached",
+    "none": "no lyrics (you removed them, so YTMLS won't look again)",
 }
 
 # Release types that "Keep singles out of Albums" stores loose in the artist folder.
@@ -954,6 +955,54 @@ class SyncEngine:
             status = self._lyrics_attempt(t, replace=True)
             self.db.log_event("lyrics", f"Looked up lyrics for {t['title']}: {LYRICS_LABELS.get(status, status)}")
             return status
+
+    def search_lyrics(self, track: str, artist: str, album: str | None, duration: int | None) -> list[dict]:
+        """Search LRCLIB for the track page. Synced results with a matching length come first."""
+        found = [lyrics_mod.describe(c, duration) for c in self.lyrics_client.search(track, artist, album or None)]
+        found = [r for r in found if r["id"] is not None and (r["synced"] or r["plain"] or r["instrumental"])]
+        found.sort(key=lambda r: (not r["length_matches"], not r["synced"]))
+        return found[:25]
+
+    def _track_file(self, video_id: str) -> tuple[Any, Path]:
+        t = self.db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
+        if t is None or t["status"] != "downloaded" or not t["file_path"]:
+            raise ValueError("This song isn't downloaded yet.")
+        return t, Path(t["file_path"])
+
+    def use_lyrics(self, video_id: str, lrclib_id: int, kind: str) -> str:
+        """Save the LRCLIB entry you picked on the track page, replacing any lyrics file the song has.
+
+        The entry is fetched again by its id, so only what LRCLIB really has gets written.
+        Raises SyncBusy, ValueError or LyricsUnavailable.
+        """
+        if kind not in (lyrics_mod.SYNCED, lyrics_mod.PLAIN, lyrics_mod.INSTRUMENTAL):
+            raise ValueError("Pick synced or plain lyrics.")
+        with self.exclusive():
+            t, rel = self._track_file(video_id)
+            entry = self.lyrics_client.get_by_id(lrclib_id)
+            found = lyrics_mod.pick(entry, kind) if entry else None
+            if found is None:
+                raise ValueError("LRCLIB doesn't have those lyrics any more. Search again.")
+            for side in media.lyric_sidecars(media.ensure_inside(self.music_dir, rel)):
+                side.unlink()
+            if found.kind in media.LYRIC_FILE:
+                media.write_lyrics(self.music_dir, rel, found.kind, found.text)
+            self.db.execute("UPDATE tracks SET lyrics_status = ?, lyrics_checked_at = ? WHERE video_id = ?",
+                            (found.kind, time.time(), video_id))
+            what = {"synced": "synced lyrics", "plain": "plain lyrics", "instrumental": "instrumental"}[found.kind]
+            self.db.log_event("lyrics", f"Chose {what} for {t['title']} from LRCLIB "
+                                        f"({entry.get('artistName')} - {entry.get('trackName')})")
+            return found.kind
+
+    def clear_lyrics(self, video_id: str) -> None:
+        """Delete a song's lyrics files and stop looking them up. Raises SyncBusy or ValueError."""
+        with self.exclusive():
+            t, rel = self._track_file(video_id)
+            for side in media.lyric_sidecars(media.ensure_inside(self.music_dir, rel)):
+                side.unlink()
+            self.db.execute("UPDATE tracks SET lyrics_status = 'none', lyrics_checked_at = ? WHERE video_id = ?",
+                            (time.time(), video_id))
+            self.db.log_event("lyrics", f"Removed the lyrics of {t['title']}")
 
     def lyrics_counts(self) -> dict[str, int]:
         rows = self.db.all("SELECT COALESCE(lyrics_status, 'unchecked') AS s, COUNT(*) AS n FROM tracks "

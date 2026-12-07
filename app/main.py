@@ -72,6 +72,10 @@ MESSAGES = {
     "lyrics_instrumental": "LRCLIB lists this song as instrumental.",
     "lyrics_missing": "LRCLIB has no lyrics for this song yet.",
     "lyrics_own": "This song already has a lyrics file that YTMLS didn't write, so it was left alone.",
+    "lyrics_chosen_synced": "Saved the synced lyrics you picked.",
+    "lyrics_chosen_plain": "Saved the plain lyrics you picked.",
+    "lyrics_chosen_instrumental": "Marked as instrumental. Any lyrics file next to the song was removed.",
+    "lyrics_removed": "Lyrics removed. YTMLS won't look them up again unless you ask.",
 }
 
 CSP = (
@@ -124,6 +128,7 @@ def create_app(
     templates.env.filters["ago"] = _ago
     # An artist field as typed in the editor: one name per artist, split by ";".
     templates.env.filters["names"] = lambda raw, fallback=None: "; ".join(parse_names(raw)) or fallback or ""
+    templates.env.filters["mmss"] = lambda sec: f"{int(sec) // 60}:{int(sec) % 60:02d}" if sec else "?"
     templates.env.filters["until"] = lambda ts: _until(ts) or ""
     templates.env.filters["clock"] = lambda ts: time.strftime("%H:%M", time.localtime(ts))
     templates.env.filters["datetime"] = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
@@ -723,6 +728,10 @@ def create_app(
 
     @app.get("/tracks/{video_id}")
     def track_page(request: Request, video_id: str, error: str | None = None):
+        return track_view(request, video_id, error)
+
+    def track_view(request: Request, video_id: str, error: str | None = None,
+                   search: dict[str, str] | None = None, results: list[dict] | None = None):
         s = require(request)
         t = db.one("SELECT * FROM tracks WHERE video_id = ?", (video_id,))
         if t is None:
@@ -742,7 +751,62 @@ def create_app(
                                               "lyrics_on": engine.lyrics_enabled(),
                                               "lyrics_label": LYRICS_LABELS.get(t["lyrics_status"] or "",
                                                                                 "not looked up yet"),
-                                              "lyrics_text": lyrics_text})
+                                              "lyrics_text": lyrics_text,
+                                              "lyrics_search": search or {
+                                                  "track": t["title"], "artist": (parse_names(t["artist_names"])
+                                                                                  or [t["artists"] or ""])[0],
+                                                  "album": "" if t["release_type"] == "none" else (t["album"] or "")},
+                                              "lyrics_results": results})
+
+    @app.get("/tracks/{video_id}/lyrics/search")
+    def track_lyrics_search(request: Request, video_id: str, track: str = "", artist: str = "", album: str = ""):
+        require(request)
+        t = db.one("SELECT duration FROM tracks WHERE video_id = ?", (video_id,))
+        if t is None:
+            return Response("Not found", status_code=404)
+        search = {"track": track.strip()[:300], "artist": artist.strip()[:300], "album": album.strip()[:300]}
+        if not search["track"]:
+            return track_view(request, video_id, error="Enter a title to search for.", search=search)
+        try:
+            results = engine.search_lyrics(search["track"], search["artist"], search["album"], t["duration"])
+        except LyricsUnavailable as exc:
+            return track_view(request, video_id, error=f"Couldn't search LRCLIB: {exc}", search=search)
+        return track_view(request, video_id, search=search, results=results)
+
+    @app.post("/tracks/{video_id}/lyrics/use")
+    def track_lyrics_use(request: Request, video_id: str, csrf_token: str = Form(""), lrclib_id: int = Form(0),
+                         kind: str = Form("")):
+        s = require(request)
+        require_csrf(request, s, csrf_token)
+        try:
+            status = engine.use_lyrics(video_id, lrclib_id, kind)
+        except SyncBusy:
+            return track_view(request, video_id, error="A sync is running. Try again when it finishes.")
+        except LyricsUnavailable as exc:
+            return track_view(request, video_id, error=f"Couldn't fetch those lyrics: {exc}")
+        except ValueError as exc:
+            return track_view(request, video_id, error=str(exc))
+        except OSError as exc:
+            return track_view(request, video_id, error=f"Couldn't save the lyrics file: {exc.strerror or exc}")
+        if db.get_setting("jellyfin_auto") != "0":
+            jellyfin.request_refresh()
+        return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_chosen_{status}#lyrics", status_code=303)
+
+    @app.post("/tracks/{video_id}/lyrics/remove")
+    def track_lyrics_remove(request: Request, video_id: str, csrf_token: str = Form("")):
+        s = require(request)
+        require_csrf(request, s, csrf_token)
+        try:
+            engine.clear_lyrics(video_id)
+        except SyncBusy:
+            return track_view(request, video_id, error="A sync is running. Try again when it finishes.")
+        except ValueError as exc:
+            return track_view(request, video_id, error=str(exc))
+        except OSError as exc:
+            return track_view(request, video_id, error=f"Couldn't delete the lyrics file: {exc.strerror or exc}")
+        if db.get_setting("jellyfin_auto") != "0":
+            jellyfin.request_refresh()
+        return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_removed#lyrics", status_code=303)
 
     @app.post("/tracks/{video_id}/lyrics")
     def track_lyrics(request: Request, video_id: str, csrf_token: str = Form("")):
@@ -751,13 +815,13 @@ def create_app(
         try:
             status = engine.refetch_lyrics(video_id)
         except SyncBusy:
-            return track_page(request, video_id, error="A sync is running. Try again when it finishes.")
+            return track_view(request, video_id, error="A sync is running. Try again when it finishes.")
         except ValueError as exc:
-            return track_page(request, video_id, error=str(exc))
+            return track_view(request, video_id, error=str(exc))
         except LyricsUnavailable as exc:
-            return track_page(request, video_id, error=f"Couldn't look up lyrics: {exc}")
+            return track_view(request, video_id, error=f"Couldn't look up lyrics: {exc}")
         except OSError as exc:
-            return track_page(request, video_id, error=f"Couldn't save the lyrics file: {exc.strerror or exc}")
+            return track_view(request, video_id, error=f"Couldn't save the lyrics file: {exc.strerror or exc}")
         if status in ("synced", "plain") and db.get_setting("jellyfin_auto") != "0":
             jellyfin.request_refresh()
         return RedirectResponse(f"/tracks/{quote(video_id)}?msg=lyrics_{status}", status_code=303)

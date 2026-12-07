@@ -148,9 +148,14 @@ class FakeLrclib:
                 return e
         return None
 
-    def search(self, track, artist):
-        self._check(("search", track, artist))
-        return [e for e in FakeLrclib.entries if track.casefold() in e["trackName"].casefold()]
+    def search(self, track, artist, album=None):
+        self._check(("search", track, artist) + ((album,) if album else ()))
+        return [e for e in FakeLrclib.entries if track.casefold() in e["trackName"].casefold()
+                and (not album or e.get("albumName") == album)]
+
+    def get_by_id(self, lrclib_id):
+        self._check(("get_by_id", lrclib_id))
+        return next((e for e in FakeLrclib.entries if e["id"] == lrclib_id), None)
 
 
 def lrclib_entry(track, artist, album=None, duration=1, synced=True, plain=True, instrumental=False, id=1):
