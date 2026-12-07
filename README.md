@@ -99,7 +99,8 @@ Jellyfin 10.9 and later shows both kinds. YTMLS writes sidecar files rather than
 - **Nothing found:** LRCLIB keeps growing, so songs without lyrics are asked about again after 30 days. **Look again for songs without lyrics** in Settings does it at the next sync.
 - **Your own lyrics files are never touched.** If a song already has a `.lrc`, `.elrc` or `.txt` next to it that YTMLS didn't write, it's left alone.
 - **Lyrics follow the song:** when a song moves (singles setting, metadata edits), its lyrics move with it, and deleting a song deletes its lyrics.
-- **Wrong lyrics?** On a track's page, fix the title or artists if needed and press **Find lyrics again**. The page also shows the saved lyrics.
+- **Wrong lyrics, or none found?** A track's page shows the saved lyrics and has a **Search LRCLIB yourself** box, prefilled with the title, first artist and album, which you can change. Results show whether they have synced or plain lyrics, their album and length (those within 3 seconds of the song are marked and listed first), and a preview. Pick **Use synced** or **Use plain** to save that one, or **Mark instrumental**. This works whether or not automatic lookups are on, and replaces any lyrics file already next to the song. **Find lyrics again** reruns the automatic lookup instead.
+- **Remove lyrics** on a track's page deletes its lyrics file, and YTMLS won't look that song up again unless you ask.
 - If LRCLIB is busy or unreachable, YTMLS stops for that run and tries again later. Lyrics problems never make a sync fail.
 
 ## Jellyfin rescan (optional)

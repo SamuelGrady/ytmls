@@ -108,9 +108,13 @@ class LrclibClient:
                                    "duration": int(duration) if duration else None})
         return data if isinstance(data, dict) else None
 
-    def search(self, track: str, artist: str) -> list[dict]:
-        data = self._call("/search", {"track_name": track, "artist_name": artist})
+    def search(self, track: str, artist: str, album: str | None = None) -> list[dict]:
+        data = self._call("/search", {"track_name": track, "artist_name": artist, "album_name": album})
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+
+    def get_by_id(self, lrclib_id: int) -> dict | None:
+        data = self._call(f"/get/{int(lrclib_id)}", {})
+        return data if isinstance(data, dict) else None
 
 
 # ---------------------------------------------------------------- matching
@@ -215,6 +219,28 @@ def find_lyrics(client: LrclibClient, title: str, artists: list[str], album: str
     if not scored:
         return None
     _, c = max(scored, key=lambda x: x[0])
-    kind = _kind(c)
+    return pick(c, _kind(c))
+
+
+def pick(c: dict, kind: str | None) -> Lyrics | None:
+    """The lyrics of one LRCLIB entry, in the kind asked for (None if it hasn't got that kind)."""
+    if kind == INSTRUMENTAL:
+        return Lyrics(INSTRUMENTAL, "", c.get("id")) if c.get("instrumental") else None
     text = (c.get("syncedLyrics") if kind == SYNCED else c.get("plainLyrics") if kind == PLAIN else "") or ""
-    return Lyrics(kind, text.replace("\r\n", "\n").strip() + ("\n" if text.strip() else ""), c.get("id"))
+    if not text.strip():
+        return None
+    return Lyrics(kind, text.replace("\r\n", "\n").strip() + "\n", c.get("id"))
+
+
+def describe(c: dict, duration: int | None) -> dict[str, Any]:
+    """A search result as the track page shows it."""
+    length = c.get("duration")
+    diff = abs(float(length) - float(duration)) if length and duration else None
+    return {
+        "id": c.get("id"), "track": c.get("trackName") or "", "artist": c.get("artistName") or "",
+        "album": c.get("albumName") or "", "duration": int(length) if length else None,
+        "length_matches": diff is not None and diff <= DURATION_TOLERANCE, "diff": diff,
+        "synced": bool((c.get("syncedLyrics") or "").strip()), "plain": bool((c.get("plainLyrics") or "").strip()),
+        "instrumental": bool(c.get("instrumental")),
+        "preview": ((c.get("syncedLyrics") or c.get("plainLyrics") or "").replace("\r\n", "\n").strip())[:4000],
+    }

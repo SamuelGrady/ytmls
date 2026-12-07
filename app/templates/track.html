@@ -29,16 +29,66 @@
   {% if t.custom_cover %}<label class="checkbox"><input type="checkbox" name="reset_cover" value="1"> Go back to the cover from YouTube Music</label>{% endif %}
   <button class="primary">Save</button>
 </form>
-{% if t.file_path and (lyrics_on or t.lyrics_status) %}
+{% if t.file_path and t.status == 'downloaded' %}
 <section class="card stack" id="lyrics">
   <h2>Lyrics</h2>
   <p class="small">{{ lyrics_label|capitalize }}{% if t.lyrics_checked_at %} <span class="muted">· checked {{ t.lyrics_checked_at|ago }}</span>{% endif %}</p>
   {% if lyrics_text %}<details><summary class="small">Show lyrics</summary><pre class="lyrics small">{{ lyrics_text }}</pre></details>{% endif %}
-  <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics" class="inline">
-    <input type="hidden" name="csrf_token" value="{{ csrf }}">
-    <button>{% if t.lyrics_status in ('synced', 'plain') %}Find lyrics again{% else %}Look up lyrics now{% endif %}</button>
+  <div class="row-actions">
+    <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button>{% if t.lyrics_status in ('synced', 'plain') %}Find lyrics again{% else %}Look up lyrics now{% endif %}</button>
+    </form>
+    {% if t.lyrics_status in ('synced', 'plain', 'own', 'instrumental') %}
+    <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics/remove" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="link">Remove lyrics{% if t.lyrics_status == 'own' %} (deletes your lyrics file){% endif %}</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <h3 class="small spaced-sm">Search LRCLIB yourself</h3>
+  <form method="get" action="/tracks/{{ t.video_id|urlencode }}/lyrics/search#lyrics" class="stack">
+    <div class="row2">
+      <label>Title <input name="track" value="{{ lyrics_search.track }}" required maxlength="300"></label>
+      <label>Artist <input name="artist" value="{{ lyrics_search.artist }}" maxlength="300"></label>
+    </div>
+    <label>Album <span class="muted small">(optional; leave empty to search every album)</span>
+      <input name="album" value="{{ lyrics_search.album }}" maxlength="300"></label>
+    <button>Search</button>
   </form>
-  <p class="muted small">If the lyrics belong to a different song, fix the title or artists above first, then look them up again.</p>
+  {% if lyrics_results is not none %}
+    {% if not lyrics_results %}
+    <p class="small muted">Nothing found. Try a shorter title, only the main artist, or an empty album.</p>
+    {% else %}
+    <p class="small muted">{{ lyrics_results|length }} result{{ 's' if lyrics_results|length != 1 }}. This song is {{ t.duration|mmss }} long; results within 3 seconds are marked and listed first.{% if t.lyrics_status == 'own' %} Picking one replaces the lyrics file that's already next to the song.{% endif %}</p>
+    <ul class="plain lyrics-results">
+      {% for r in lyrics_results %}
+      <li>
+        <div><strong>{{ r.track }}</strong> <span class="muted">· {{ r.artist }}{% if r.album %} · {{ r.album }}{% endif %}</span></div>
+        <div class="small">
+          {% if r.synced %}<span class="badge">synced</span>{% endif %}
+          {% if r.plain %}<span class="badge">plain</span>{% endif %}
+          {% if r.instrumental %}<span class="badge">instrumental</span>{% endif %}
+          <span class="{{ '' if r.length_matches else 'muted' }}">{{ r.duration|mmss }}{% if r.length_matches %} ✓ length matches{% elif r.diff is not none %} ({{ '%+d'|format((r.duration or 0) - (t.duration or 0)) }} s){% endif %}</span>
+        </div>
+        {% if r.preview %}<details><summary class="small">Preview</summary><pre class="lyrics small">{{ r.preview }}</pre></details>{% endif %}
+        <div class="row-actions">
+          {% for kind, label in [('synced', 'Use synced'), ('plain', 'Use plain'), ('instrumental', 'Mark instrumental')] %}
+          {% if r[kind] %}
+          <form method="post" action="/tracks/{{ t.video_id|urlencode }}/lyrics/use" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="lrclib_id" value="{{ r.id }}"><input type="hidden" name="kind" value="{{ kind }}">
+            <button{% if kind == 'synced' %} class="primary"{% endif %}>{{ label }}</button>
+          </form>
+          {% endif %}
+          {% endfor %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  {% endif %}
 </section>
 {% endif %}
 {% endblock %}

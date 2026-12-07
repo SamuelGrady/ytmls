@@ -263,3 +263,68 @@ def test_settings_and_track_page(ready, authed):
     authed.post("/tracks/a1/lyrics", data={"csrf_token": csrf}, follow_redirects=False)
     assert (music(ready) / "Artist A" / "Album One" / "01 - First Song.lrc").exists()
     assert status(ready, "a1") == "synced"
+
+
+# ---------------------------------------------------------------- manual search on the track page
+
+
+@needs_ffmpeg
+def test_manual_search_lists_results_and_saves_the_pick(ready, authed):
+    enable(ready, "MPREb_1")
+    ready.state.engine.run("manual")
+    FakeLrclib.entries = [
+        lrclib_entry("First Song", "Artist A", "Live", 300, id=10),
+        lrclib_entry("First Song", "Artist A", "Album One", 1, synced=False, id=11),
+        lrclib_entry("First Song", "Artist A", "Remaster", 2, id=12),
+    ]
+    page = authed.get("/tracks/a1").text
+    assert 'name="track" value="First Song"' in page and 'name="album" value="Album One"' in page
+    page = authed.get("/tracks/a1/lyrics/search", params={"track": "First Song", "artist": "Artist A"}).text
+    assert ("search", "First Song", "Artist A") in FakeLrclib.calls
+    # Results with a matching length come first, synced before plain; the live version is last.
+    assert page.index("Remaster") < page.index("Album One</span>") < page.index("Live")
+    assert "length matches" in page
+    csrf = csrf_from(page)
+    r = authed.post("/tracks/a1/lyrics/use", data={"csrf_token": csrf, "lrclib_id": "12", "kind": "synced"},
+                    follow_redirects=False)
+    assert r.headers["location"].startswith("/tracks/a1?msg=lyrics_chosen_synced")
+    lrc = music(ready) / "Artist A" / "Album One" / "01 - First Song.lrc"
+    assert lrc.read_text().startswith("[00:00.10]")
+    assert status(ready, "a1") == "synced"
+    # Switching to plain lyrics replaces the .lrc with a .txt.
+    authed.post("/tracks/a1/lyrics/use", data={"csrf_token": csrf, "lrclib_id": "11", "kind": "plain"})
+    assert not lrc.exists() and lrc.with_suffix(".txt").exists()
+    # Asking for synced lyrics an entry doesn't have is refused.
+    page = authed.post("/tracks/a1/lyrics/use", data={"csrf_token": csrf, "lrclib_id": "11", "kind": "synced"}).text
+    assert "doesn&#39;t have those lyrics" in page or "doesn't have those lyrics" in page
+    assert lrc.with_suffix(".txt").exists()
+
+
+@needs_ffmpeg
+def test_manual_pick_replaces_own_file_and_remove_stops_lookups(ready, authed):
+    enable(ready, "MPREb_1")
+    ready.state.engine.run("manual")
+    own = music(ready) / "Artist A" / "Album One" / "01 - First Song.txt"
+    own.write_text("mine")
+    FakeLrclib.entries = [lrclib_entry("First Song", "Artist A", "Album One", 1, id=5)]
+    csrf = csrf_from(authed.get("/tracks/a1").text)
+    authed.post("/tracks/a1/lyrics/use", data={"csrf_token": csrf, "lrclib_id": "5", "kind": "synced"})
+    assert not own.exists() and own.with_suffix(".lrc").exists()
+    r = authed.post("/tracks/a1/lyrics/remove", data={"csrf_token": csrf}, follow_redirects=False)
+    assert r.headers["location"].startswith("/tracks/a1?msg=lyrics_removed")
+    assert not own.with_suffix(".lrc").exists() and status(ready, "a1") == "none"
+    # Automatic lookups leave a song whose lyrics you removed alone.
+    turn_on(ready)
+    FakeLrclib.calls = []
+    ready.state.engine.run("manual")
+    assert not any(c[1] == "First Song" for c in FakeLrclib.calls)
+
+
+@needs_ffmpeg
+def test_manual_search_needs_a_title_and_csrf(ready, authed):
+    enable(ready, "MPREb_1")
+    ready.state.engine.run("manual")
+    page = authed.get("/tracks/a1/lyrics/search", params={"track": " ", "artist": "x"}).text
+    assert "Enter a title" in page and FakeLrclib.calls == []
+    r = authed.post("/tracks/a1/lyrics/use", data={"csrf_token": "nope", "lrclib_id": "1", "kind": "synced"})
+    assert r.status_code == 403
