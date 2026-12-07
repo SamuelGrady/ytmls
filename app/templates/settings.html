@@ -77,6 +77,39 @@
   {% endif %}
 </section>
 
+<section class="card" id="ytdlp">
+  <h2>Downloader updates</h2>
+  {% set y = ytdlp %}
+  <p class="muted small">YouTube changes often, and old versions of yt-dlp (the downloader) stop working. YTMLS can install newer releases itself, without rebuilding the image.</p>
+  {% if ytdlp_error %}<p class="notice err">{{ ytdlp_error }}</p>{% endif %}
+  <p class="small">yt-dlp in use: <strong>{{ y.current or 'not installed' }}</strong>
+    <span class="muted">{% if y.updated %}· downloaded{% if y.updated_at %} {{ y.updated_at|ago }}{% endif %}, the image has {{ y.bundled }}{% else %}· built into the image{% endif %}</span><br>
+    Latest{% if y.nightly %} nightly{% endif %}: {% if y.latest %}{{ y.latest }}{% else %}not checked yet{% endif %}
+    {% if y.checked_at %}<span class="muted">· checked {{ y.checked_at|ago }}</span>{% endif %}
+    {% if y.busy %}<span class="badge">Checking…</span>{% endif %}</p>
+  {% if y.error %}<p class="notice err small">Last check failed: {{ y.error }}</p>{% endif %}
+  {% if y.restart_for %}<p class="muted small">Also updated {{ y.restart_for }}. These take effect the next time the container restarts; yt-dlp works meanwhile.</p>{% endif %}
+  <form method="post" action="/settings/ytdlp" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label class="checkbox"><input type="checkbox" name="auto" value="1" {% if y.auto %}checked{% endif %}>
+      <span>Keep yt-dlp up to date automatically<span class="muted small hint">Checks every 6 hours and before syncs. A new version is used from the next download, with no restart.</span></span></label>
+    <label class="checkbox"><input type="checkbox" name="nightly" value="1" {% if y.nightly %}checked{% endif %}>
+      <span>Use nightly builds<span class="muted small hint">Fixes for YouTube changes often land here days before a release. Slightly more likely to have new bugs.</span></span></label>
+    <button class="primary">Save</button>
+  </form>
+  <form method="post" action="/settings/ytdlp/update" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button {% if y.busy %}disabled{% endif %}>Update now</button>
+  </form>
+  {% if y.updated %}
+  <form method="post" action="/settings/ytdlp/reset" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="danger-link link">Go back to the image's version</button>
+  </form>
+  {% endif %}
+  <p class="muted small spaced-sm">ytmusicapi (reads your library): {{ y.ytmusicapi or '?' }}.
+    {% if y.ytmusicapi_latest %}{{ y.ytmusicapi_latest }} is out; it comes with the next image rebuild (<code>docker compose build --pull</code>).{% endif %}
+    It isn't updated automatically, because new versions can change how YTMLS talks to it.</p>
+</section>
+
 <section class="card" id="notifications">
   <h2>Notifications</h2>
   <p class="muted small">For new library items, sync results and failures.</p>
