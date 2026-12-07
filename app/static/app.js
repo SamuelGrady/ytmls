@@ -188,3 +188,17 @@ document.querySelectorAll('img[src^="/covers/"]').forEach((img) => {
   if (img.complete && img.naturalWidth === 0) hide();
   img.addEventListener("error", hide);
 });
+
+// Tracks page: apply a filter as soon as a dropdown changes.
+(function () {
+  "use strict";
+  const form = document.getElementById("track-filters");
+  if (!form) return;
+  form.addEventListener("change", (ev) => {
+    if (ev.target.tagName === "SELECT") form.requestSubmit();
+  });
+  // Leave empty fields out of the URL so filtered links stay short.
+  form.addEventListener("formdata", (ev) => {
+    for (const [k, v] of Array.from(ev.formData.entries())) if (v === "") ev.formData.delete(k);
+  });
+})();
