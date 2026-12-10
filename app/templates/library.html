@@ -29,6 +29,7 @@
     {% else %}Not synced yet.{% endif %}
     {% if status.next_run %}<span class="muted"> · Next sync {{ status.next_run|until }}</span>{% endif %}
   {% endif %}
+  {% if status.pending_upgrades %}<span> · <a href="/settings#sync">{{ status.pending_upgrades }} song{{ 's' if status.pending_upgrades != 1 }} waiting for the Premium quality upgrade</a></span>{% endif %}
   {% if status.pending_removals %}<span> · <a href="/removals">{{ status.pending_removals }} removal{{ 's' if status.pending_removals != 1 }} to review</a></span>{% endif %}
 </div>
 
