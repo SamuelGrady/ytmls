@@ -84,7 +84,7 @@ def test_upgrade_replaces_in_place_and_keeps_lyrics(ready, authed):
     s = ready.state.engine.run("manual")
     assert s.upgraded == 2 and s.upgrades_pending == 0
     assert FakeDownloader.calls == []  # only the Premium-only fetch was used
-    assert [c[1] for c in FakeDownloader.premium_calls] == [("774", "141")] * 2
+    assert [c[1] for c in FakeDownloader.premium_calls] == [("774",)] * 2  # .opus files stay Opus
     assert f.exists() and f.read_bytes() != before and lrc.exists()
     t = track(ready, "a1")
     assert t["audio_format"] == "774" and t["file_path"] == "/".join(FIRST) and t["upgrade_queued"] == 0
@@ -153,21 +153,61 @@ def test_songs_saved_before_recording_are_measured(ready, authed):
     assert t["audio_format"] == "774" and "read from the file" in t["audio_desc"]
 
 
-def test_upgrade_into_another_container_moves_lyrics(ready, authed):
+def test_m4a_files_keep_their_name(ready, authed):
+    FakeDownloader.stream = "m4a"
+    enable(ready, "MPREb_1")
+    ready.state.engine.run("manual")  # 140, AAC 128 kbps
+    f = music(ready) / "Artist A" / "Album One" / "01 - First Song.m4a"
+    before = f.read_bytes()
+    premium_on(ready)
+    FakeDownloader.premium_account = True
+    queue(ready, authed)
+    s = ready.state.engine.run("manual")
+    assert s.upgraded == 2
+    assert [c[1] for c in FakeDownloader.premium_calls] == [("141",)] * 2
+    assert f.exists() and f.read_bytes() != before
+    t = track(ready, "a1")
+    assert t["file_path"].endswith("01 - First Song.m4a") and t["audio_format"] == "141"
+
+
+def test_premium_only_in_another_container_is_left_alone(ready, authed, monkeypatch):
+    monkeypatch.setattr(sync, "UPGRADE_MAX_UNAVAILABLE", 2)
+    FakeDownloader.stream = "m4a"
+    enable(ready, "MPREb_1", "PL1")
+    ready.state.engine.run("manual")
+    f = music(ready) / "Artist A" / "Album One" / "01 - First Song.m4a"
+    before = f.read_bytes()
+    premium_on(ready)
+    FakeDownloader.premium_account = True
+    FakeDownloader.premium_offered = ("774",)  # Premium Opus only: would turn the .m4a into .opus
+    queue(ready, authed)
+    s = ready.state.engine.run("manual")
+    assert s.upgraded == 0 and not s.warnings  # Premium cookies: no "give up" warning
+    assert len(FakeDownloader.premium_calls) == 3  # didn't stop early
+    assert f.read_bytes() == before and not f.with_suffix(".opus").exists()
+    assert track(ready, "a1")["file_path"].endswith(".m4a")
+    assert ready.state.engine.quality_counts()["queued"] == 0
+
+
+def test_old_mp3_is_replaced_and_lyrics_move(ready, authed):
     enable(ready, "MPREb_1")
     ready.state.engine.run("manual")
     f = music(ready).joinpath(*FIRST)
-    f.with_suffix(".lrc").write_text("[00:00.00]la")
+    mp3 = f.with_suffix(".mp3")
+    import subprocess
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-c:a", "libmp3lame", "-b:a", "320k", str(mp3)], check=True)
+    f.unlink()
+    mp3.with_suffix(".lrc").write_text("[00:00.00]la")
+    ready.state.db.execute("UPDATE tracks SET file_path = ?, audio_format = NULL, audio_desc = NULL "
+                           "WHERE video_id = 'a1'", ("/".join(FIRST[:2] + ("01 - First Song.mp3",)),))
     premium_on(ready)
     FakeDownloader.premium_account = True
-    FakeDownloader.stream = "m4a"  # YouTube only had the AAC Premium stream
     queue(ready, authed)
     ready.state.engine.run("manual")
-    m4a = f.with_suffix(".m4a")
-    assert m4a.exists() and not f.exists()
-    assert m4a.with_suffix(".lrc").exists()
+    assert f.exists() and not mp3.exists() and f.with_suffix(".lrc").exists()
     t = track(ready, "a1")
-    assert t["file_path"].endswith(".m4a") and t["audio_format"] == "141"
+    assert t["file_path"] == "/".join(FIRST) and t["audio_format"] == "774"
 
 
 def test_stop_upgrading(ready, authed):

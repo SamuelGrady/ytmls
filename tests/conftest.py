@@ -99,6 +99,7 @@ class FakeDownloader:
 
     # Whether the "account" gets YouTube's Premium streams (774 / 141).
     premium_account = False
+    premium_offered = ("774", "141")
     premium_calls: list = []
 
     def fetch_audio(self, video_id, workdir, cookies_file, premium):
@@ -113,6 +114,9 @@ class FakeDownloader:
             raise RuntimeError("ERROR: Video unavailable")
         if not FakeDownloader.premium_account:
             return None
+        if not set(formats) & set(FakeDownloader.premium_offered):
+            from app.downloader import PremiumInOtherContainer
+            raise PremiumInOtherContainer("other container")
         return self._make(video_id, workdir, True)
 
     @staticmethod
@@ -198,6 +202,7 @@ def reset_downloader():
     FakeDownloader.fail_ids = set()
     FakeDownloader.stream = "webm"
     FakeDownloader.premium_account = False
+    FakeDownloader.premium_offered = ("774", "141")
     FakeDownloader.premium_calls = []
 
 

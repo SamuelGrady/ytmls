@@ -59,7 +59,7 @@
   <details class="spaced-sm" {% if q.queued %}open{% endif %}>
     <summary class="small">Upgrade songs you already have</summary>
     <p class="muted small">Premium quality: {{ q.premium }} · Standard: {{ q.standard }}{% if q.unknown %} · Not known yet (saved before YTMLS recorded it): {{ q.unknown }}{% endif %}</p>
-    <p class="muted small">Re-downloads songs that aren't in Premium quality yet, using what's left of the per-sync download limit. A song is only replaced when YouTube has a Premium stream for it, so nothing gets worse. Songs that change format (for example an old MP3) get a new file name, which Jellyfin treats as a new song.</p>
+    <p class="muted small">Re-downloads songs that aren't in Premium quality yet, using what's left of the per-sync download limit. A song is only replaced when YouTube has a Premium stream for it, so nothing gets worse. Songs keep their file name, and with it their Jellyfin play counts: an <code>.m4a</code> is only replaced by Premium AAC and an <code>.opus</code> by Premium Opus. Old MP3s get a new name, which Jellyfin treats as a new song.</p>
     {% if q.queued %}
     <p class="small">{{ q.queued }} waiting to be upgraded.</p>
     <form method="post" action="/settings/quality/cancel" class="inline">

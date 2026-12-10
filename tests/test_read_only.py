@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 # Every ytmusicapi method that writes to the account.
 MUTATING = {
     "rate_song", "rate_playlist", "edit_song_library_status", "edit_playlist", "create_playlist",
@@ -98,5 +100,9 @@ def test_premium_only_fetch_downloads_nothing_without_a_premium_stream(monkeypat
     assert captured["downloads"] == 0 and captured["mark_watched"] is False
     assert captured["format"] == "774/141"
     offered.append("774")
+    from app.downloader import PremiumInOtherContainer
+    with pytest.raises(PremiumInOtherContainer):  # an .m4a asks for 141 only
+        d.fetch_premium_audio("x", tmp_path, tmp_path / "c.txt", ("141",))
+    assert captured["downloads"] == 0
     _, desc = d.fetch_premium_audio("x", tmp_path, tmp_path / "c.txt", ("774", "141"))
     assert desc == "774 opus 256kbps" and captured["downloads"] == 1

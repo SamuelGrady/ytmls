@@ -24,7 +24,7 @@ from typing import Any
 from . import lyrics as lyrics_mod
 from . import media
 from .db import Database
-from .downloader import PREMIUM_FORMATS, Downloader, format_id, is_premium, produce_track
+from .downloader import Downloader, PremiumInOtherContainer, format_id, is_premium, produce_track
 from .library import refresh_library
 from .media import TrackMeta
 from .ytauth import CookieStore, looks_like_auth_error
@@ -913,7 +913,7 @@ class SyncEngine:
                 if t["video_id"] not in pending_removal]
         delay = float(get_option(self.db, "download_delay_seconds"))
         rules = self.layout_rules()
-        tried = upgraded = unavailable = failures = 0
+        tried = upgraded = unavailable = failures = other_container = 0
         for t in todo:
             self.progress = {"phase": "Upgrading to Premium quality", "done": tried, "total": budget,
                              "current": t["title"]}
@@ -933,8 +933,9 @@ class SyncEngine:
             if tried and delay:
                 self.sleep(delay)
             tried += 1
-            # Same container first, so the file keeps its name and Jellyfin keeps its play counts.
-            formats = ("141", "774") if old.suffix.lower() == ".m4a" else PREMIUM_FORMATS
+            # Only the stream in the file's own container, so the file keeps its name and
+            # Jellyfin keeps its play counts. Old MP3s change name whatever comes back.
+            formats = {".m4a": ("141",), ".opus": ("774",)}.get(old.suffix.lower(), ("774", "141"))
             meta = self.meta_for(t, rules)
 
             def place(suffix: str, old_rel: Path = old_rel, vid: str = t["video_id"]) -> Path:
@@ -948,6 +949,14 @@ class SyncEngine:
                                        premium=True, tmp_root=self.tmp_root,
                                        cover_override=self._custom_cover(t["custom_cover"]),
                                        only_formats=formats)
+            except PremiumInOtherContainer as exc:
+                # The cookies are Premium, so this doesn't count towards giving up.
+                log.info("Not upgrading %s: %s, which would change the file name", t["video_id"], exc)
+                self.db.execute("UPDATE tracks SET upgrade_queued = 0, upgrade_checked_at = ? WHERE video_id = ?",
+                                (time.time(), t["video_id"]))
+                failures = unavailable = 0
+                other_container += 1
+                continue
             except Exception as exc:
                 msg = str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__
                 log.warning("Upgrade failed for %s: %s", t["video_id"], msg)
@@ -969,7 +978,7 @@ class SyncEngine:
                             (time.time(), t["video_id"]))
             if result is None:
                 unavailable += 1
-                if not upgraded and unavailable >= UPGRADE_MAX_UNAVAILABLE:
+                if not upgraded and not other_container and unavailable >= UPGRADE_MAX_UNAVAILABLE:
                     self.cancel_upgrades()
                     note = (f"Stopped upgrading to Premium quality: YouTube had no Premium stream for "
                             f"{unavailable} songs in a row. The cookies are probably not from a Premium account.")
@@ -992,6 +1001,9 @@ class SyncEngine:
                                                    t["video_id"]))
             upgraded += 1
         summary.upgraded = upgraded
+        if other_container:
+            self.db.log_event("download", f"Left {plural(other_container, 'song')} as they are: YouTube's Premium "
+                                          "stream for them is in another format, which would change the file name")
         summary.upgrades_pending = int(self.db.one("SELECT COUNT(*) AS n FROM tracks WHERE upgrade_queued = 1")["n"])
         if upgraded:
             self.db.log_event("download", f"Upgraded {plural(upgraded, 'song')} to Premium quality"

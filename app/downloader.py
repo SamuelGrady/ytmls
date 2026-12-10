@@ -21,6 +21,10 @@ FORMAT_PREMIUM = "774/141/bestaudio/best"
 PREMIUM_FORMATS = ("774", "141")
 
 
+class PremiumInOtherContainer(Exception):
+    """YouTube has a Premium stream for the song, but not one of the formats asked for."""
+
+
 def format_id(desc: str | None) -> str | None:
     """The yt-dlp format id at the start of a source description ("251 opus 160kbps")."""
     first = (desc or "").split(" ", 1)[0]
@@ -39,7 +43,9 @@ class Downloader(Protocol):
     def fetch_premium_audio(self, video_id: str, workdir: Path, cookies_file: Path,
                             formats: tuple[str, ...]) -> tuple[Path, str] | None:
         """Download one of ``formats`` if YouTube offers it. Returns None, downloading
-        nothing, when it doesn't. Costs the same requests as a normal download."""
+        nothing, when it offers no Premium stream at all, and raises
+        PremiumInOtherContainer when it only has a Premium stream not in ``formats``.
+        Costs the same requests as a normal download."""
         ...
 
 
@@ -95,6 +101,9 @@ class YtDlpDownloader:
             info = ydl.extract_info(url, download=False, process=False)
             offered = {str(f.get("format_id") or "") for f in info.get("formats") or []}
             if not offered.intersection(formats):
+                other = sorted(offered.intersection(PREMIUM_FORMATS))
+                if other:
+                    raise PremiumInOtherContainer(f"Only Premium stream {', '.join(other)} is offered")
                 return None
             info = ydl.process_ie_result(info, download=True)
         return self._result(info, workdir, video_id)
