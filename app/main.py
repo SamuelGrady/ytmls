@@ -70,6 +70,10 @@ MESSAGES = {
     "lyrics_saved": "Saved.",
     "lyrics_on": "Saved. Lyrics are looked up from the next sync on.",
     "lyrics_retry": "Songs without lyrics will be retried on the next sync.",
+    "upgrade_queued": "Songs not yet in Premium quality will be upgraded over the next syncs, where YouTube has "
+                      "a Premium stream for them.",
+    "upgrade_none": "Every song is already in Premium quality.",
+    "upgrade_cancelled": "Upgrade stopped.",
     "lyrics_synced": "Saved synced lyrics.",
     "lyrics_plain": "Saved plain lyrics. No synced ones were found.",
     "lyrics_instrumental": "LRCLIB lists this as instrumental.",
@@ -634,6 +638,8 @@ def create_app(
                                                                     "and the per-run limit."), 400)
         db.set_setting("sync_interval_hours", f"{hours:g}")
         db.set_setting("premium_quality", "1" if premium else "0")
+        if not premium:
+            db.set_setting("premium_fallback", None)
         db.set_setting("max_downloads_per_run", str(per_run))
         before = (get_option(db, "singles_loose"), get_option(db, "incomplete_loose"))
         db.set_setting("singles_loose", "1" if singles else "0")
@@ -653,6 +659,24 @@ def create_app(
                 if moved:
                     jellyfin.auto_refresh()
         return RedirectResponse(f"/settings?msg={msg}#sync", status_code=303)
+
+    @app.post("/settings/quality/upgrade")
+    def settings_quality_upgrade(request: Request, csrf_token: str = Form("")):
+        require_form(request, csrf_token)
+        if not engine.premium_on():
+            return RedirectResponse("/settings#sync", status_code=303)
+        n = engine.queue_upgrades()
+        if n:
+            db.log_event("settings", f"Asked to upgrade {plural(n, 'song')} to Premium quality")
+        return RedirectResponse(f"/settings?msg={'upgrade_queued' if n else 'upgrade_none'}#sync", status_code=303)
+
+    @app.post("/settings/quality/cancel")
+    def settings_quality_cancel(request: Request, csrf_token: str = Form("")):
+        require_form(request, csrf_token)
+        n = engine.cancel_upgrades()
+        if n:
+            db.log_event("settings", f"Stopped the upgrade to Premium quality ({plural(n, 'song')} left)")
+        return RedirectResponse("/settings?msg=upgrade_cancelled#sync", status_code=303)
 
     @app.post("/settings/lyrics")
     def settings_lyrics(request: Request, csrf_token: str = Form(""), enabled: str = Form(""),
@@ -1011,6 +1035,8 @@ def create_app(
             "other_sessions": sessions.count_for_user(s.user_id) - 1,
             "sync": {k: cfg.get(k, v) for k, v in DEFAULTS.items()},
             "lyrics_counts": engine.lyrics_counts(),
+            "quality_counts": engine.quality_counts(),
+            "premium_fallback": bool(cfg.get("premium_fallback")),
             "ytdlp": updater.status(),
             "push_subs": notifier.subscriptions(),
             "notify_quiet": cfg.get("notify_quiet_unchanged") == "1",

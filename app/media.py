@@ -201,6 +201,23 @@ def probe_codec(src: Path) -> str:
     return str(streams[0].get("codec_name") or "")
 
 
+def probe_audio(path: Path) -> tuple[str, int]:
+    """The codec and the average bitrate in kbps of a stored song, read from the file."""
+    ffprobe = shutil.which("ffprobe") or "ffprobe"
+    cmd = [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+           "stream=codec_name,bit_rate:format=bit_rate,duration,size", "-of", "json", str(path)]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if result.returncode != 0:
+        raise RuntimeError(f"ffprobe failed: {result.stderr.strip()[-500:]}")
+    data = json.loads(result.stdout or "{}")
+    stream = (data.get("streams") or [{}])[0]
+    fmt = data.get("format") or {}
+    bps = stream.get("bit_rate") or fmt.get("bit_rate")
+    if not bps and fmt.get("duration") and fmt.get("size"):
+        bps = int(fmt["size"]) * 8 / float(fmt["duration"])
+    return str(stream.get("codec_name") or ""), round(float(bps or 0) / 1000)
+
+
 def remux_audio(src: Path, workdir: Path) -> Path:
     """Copy the audio stream, untouched, into a taggable container. Returns the new file.
 

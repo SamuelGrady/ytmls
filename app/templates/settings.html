@@ -45,6 +45,7 @@
     <label>Sync every (hours) <input type="number" name="interval" min="1" max="48" step="0.5" value="{{ sync.sync_interval_hours }}"></label>
     <label class="checkbox"><input type="checkbox" name="premium" value="1" {% if sync.premium_quality == '1' %}checked{% endif %}>
       <span>Premium quality (256 kbps)<span class="muted small hint">Only works with YouTube Premium. Otherwise you get about 160 kbps Opus.</span></span></label>
+    {% if sync.premium_quality == '1' and premium_fallback %}<p class="notice err small">YouTube has been sending the standard stream (about 160 kbps). The cookies are probably not from a Premium account.</p>{% endif %}
     <label class="checkbox"><input type="checkbox" name="singles" value="1" {% if sync.singles_loose == '1' %}checked{% endif %}>
       <span>Keep singles out of Albums<span class="muted small hint">Singles and songs with no album go straight in the artist's folder, without an album tag.</span></span></label>
     <label class="checkbox"><input type="checkbox" name="incomplete" value="1" {% if sync.incomplete_loose == '1' %}checked{% endif %}>
@@ -53,6 +54,24 @@
     <label>Max downloads per sync <input type="number" name="max_per_run" min="1" max="2000" value="{{ sync.max_downloads_per_run }}"></label>
     <button class="primary">Save</button>
   </form>
+  {% if sync.premium_quality == '1' %}
+  {% set q = quality_counts %}
+  <details class="spaced-sm" {% if q.queued %}open{% endif %}>
+    <summary class="small">Upgrade songs you already have</summary>
+    <p class="muted small">Premium quality: {{ q.premium }} · Standard: {{ q.standard }}{% if q.unknown %} · Not known yet (saved before YTMLS recorded it): {{ q.unknown }}{% endif %}</p>
+    <p class="muted small">Re-downloads songs that aren't in Premium quality yet, using what's left of the per-sync download limit. A song is only replaced when YouTube has a Premium stream for it, so nothing gets worse. Songs that change format (for example an old MP3) get a new file name, which Jellyfin treats as a new song.</p>
+    {% if q.queued %}
+    <p class="small">{{ q.queued }} waiting to be upgraded.</p>
+    <form method="post" action="/settings/quality/cancel" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Stop upgrading</button>
+    </form>
+    {% elif q.standard or q.unknown %}
+    <form method="post" action="/settings/quality/upgrade" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Upgrade to Premium quality</button>
+    </form>
+    {% endif %}
+  </details>
+  {% endif %}
 </section>
 
 <section class="card" id="lyrics">

@@ -97,15 +97,33 @@ class FakeDownloader:
     # What YouTube "sends": Opus in WebM (itag 251/774) or AAC in MP4 (itag 140/141).
     stream = "webm"
 
+    # Whether the "account" gets YouTube's Premium streams (774 / 141).
+    premium_account = False
+    premium_calls: list = []
+
     def fetch_audio(self, video_id, workdir, cookies_file, premium):
-        import subprocess
         FakeDownloader.calls.append((video_id, premium, cookies_file.read_text().count("abc123")))
         if video_id in FakeDownloader.fail_ids:
             raise RuntimeError("ERROR: Video unavailable")
+        return self._make(video_id, workdir, premium and FakeDownloader.premium_account)
+
+    def fetch_premium_audio(self, video_id, workdir, cookies_file, formats):
+        FakeDownloader.premium_calls.append((video_id, formats))
+        if video_id in FakeDownloader.fail_ids:
+            raise RuntimeError("ERROR: Video unavailable")
+        if not FakeDownloader.premium_account:
+            return None
+        return self._make(video_id, workdir, True)
+
+    @staticmethod
+    def _make(video_id, workdir, premium):
+        import subprocess
         if FakeDownloader.stream == "m4a":
-            out, codec, desc = workdir / f"{video_id}.m4a", ["-c:a", "aac", "-b:a", "256k"], "141 mp4a.40.2 256kbps"
+            out, codec = workdir / f"{video_id}.m4a", ["-c:a", "aac", "-b:a", "256k" if premium else "128k"]
+            desc = "141 mp4a.40.2 256kbps" if premium else "140 mp4a.40.2 128kbps"
         else:
-            out, codec, desc = workdir / f"{video_id}.webm", ["-c:a", "libopus", "-b:a", "160k"], "251 opus 160kbps"
+            out, codec = workdir / f"{video_id}.webm", ["-c:a", "libopus", "-b:a", "256k" if premium else "160k"]
+            desc = "774 opus 256kbps" if premium else "251 opus 160kbps"
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
                         "sine=frequency=440:duration=1", *codec, str(out)], check=True)
         return out, desc
@@ -179,6 +197,8 @@ def reset_downloader():
     FakeDownloader.calls = []
     FakeDownloader.fail_ids = set()
     FakeDownloader.stream = "webm"
+    FakeDownloader.premium_account = False
+    FakeDownloader.premium_calls = []
 
 
 @pytest.fixture

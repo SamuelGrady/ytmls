@@ -164,6 +164,13 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_tracks_file_path ON tracks(file_path);
     CREATE INDEX idx_removals_ref ON removals(ref) WHERE decision IS NULL;
     """,
+    # 9: which stream each song was saved from, and the opt-in upgrade to Premium quality
+    """
+    ALTER TABLE tracks ADD COLUMN audio_format TEXT;  -- yt-dlp format id: 251, 140 (standard), 774, 141 (Premium)
+    ALTER TABLE tracks ADD COLUMN audio_desc TEXT;    -- e.g. "774 opus 256kbps"; NULL for songs saved before this
+    ALTER TABLE tracks ADD COLUMN upgrade_queued INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tracks ADD COLUMN upgrade_checked_at REAL;
+    """,
 ]
 
 

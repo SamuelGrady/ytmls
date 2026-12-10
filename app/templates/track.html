@@ -8,6 +8,7 @@
     <h1>{{ t.title }}</h1>
     <p class="muted">{{ t.artists }}{% if t.album %} · {{ t.album }}{% endif %}</p>
     {% if t.file_path %}<p><code class="small">{{ t.file_path }}</code></p>{% endif %}
+    {% if t.audio_desc %}<p class="small muted">Audio: {{ t.audio_desc }}{% if t.audio_format in ('774', '141') %} · Premium quality{% endif %}</p>{% endif %}
     {% if items %}<p class="small muted">In: {% for i in items %}<a href="/items/{{ i.id|urlencode }}">{{ i.title }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
     {% if t.meta_locked %}<p class="small"><span class="badge">edited</span> Syncs won't overwrite your changes.</p>{% endif %}
   </div>

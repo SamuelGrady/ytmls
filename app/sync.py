@@ -24,7 +24,7 @@ from typing import Any
 from . import lyrics as lyrics_mod
 from . import media
 from .db import Database
-from .downloader import Downloader, produce_track
+from .downloader import PREMIUM_FORMATS, Downloader, format_id, is_premium, produce_track
 from .library import refresh_library
 from .media import TrackMeta
 from .ytauth import CookieStore, looks_like_auth_error
@@ -35,6 +35,15 @@ log = logging.getLogger("ytmls.sync")
 ALBUM_CACHE_SECONDS = 30 * 86400
 MAX_ATTEMPTS = 5
 MAX_CONSECUTIVE_FAILURES = 5
+# The upgrade to Premium quality gives up when this many songs in a row, with none
+# upgraded yet in the run, have no Premium stream: the cookies are likely not Premium.
+UPGRADE_MAX_UNAVAILABLE = 5
+# A stored Opus or AAC file at least this many kbps is taken to be from a Premium
+# stream (YouTube's standard ones are about 130-160 kbps, Premium ones 256 kbps).
+PREMIUM_MIN_KBPS = 200
+PREMIUM_FALLBACK_WARNING = (
+    "Premium quality is on, but YouTube sent the standard stream (about 160 kbps). "
+    "The cookies are probably not from a Premium account.")
 
 DEFAULTS = {
     "sync_interval_hours": "6",
@@ -112,6 +121,9 @@ class SyncSummary:
     retagged: int = 0
     lyrics_added: int = 0
     lyrics_pending: int = 0
+    upgraded: int = 0
+    upgrades_pending: int = 0
+    warnings: list[str] = field(default_factory=list)
     playlists_written: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -134,6 +146,7 @@ class SyncSummary:
             lines.append(f"Waiting for your OK to remove: {_first3(self.removals_queued)}")
         if self.failed:
             lines.append(f"Failed: {_first3(self.failed)}")
+        lines.extend(self.warnings)
         return lines
 
     def headline(self) -> str:
@@ -151,6 +164,8 @@ class SyncSummary:
             parts.append(f"{self.retagged} retagged")
         if self.lyrics_added:
             parts.append(f"lyrics for {self.lyrics_added}")
+        if self.upgraded:
+            parts.append(f"{self.upgraded} upgraded to Premium quality")
         if self.deferred:
             parts.append(f"{self.deferred} left for next run")
         if self.removals_queued:
@@ -246,7 +261,7 @@ class SyncEngine:
             latest, latest_gen = self.cookies.load()
             if latest is None or latest_gen != gen:
                 raise RuntimeError("The YouTube Music cookies were changed during the sync; run it again.")
-            self._download_missing(latest, gen, summary)
+            self._download_and_upgrade(latest, gen, summary)
             self._queue_removals(summary)
             self._write_playlists(summary)
             self._fetch_lyrics(summary)
@@ -728,69 +743,24 @@ class SyncEngine:
             rel = rel.with_name(f"{rel.stem} [{meta.video_id}]{suffix}")
         return rel
 
-    def _download_missing(self, netscape: str, gen: str | None, summary: SyncSummary) -> None:
-        todo = self.db.all(
+    def _download_todo(self) -> list[Any]:
+        return self.db.all(
             f"SELECT * FROM tracks WHERE status IN ('pending', 'failed', 'removed') AND attempts < ? "
             f"AND video_id IN ({self.WANTED_SQL}) ORDER BY updated_at", (MAX_ATTEMPTS,))
-        if not todo:
-            return
-        limit = int(get_option(self.db, "max_downloads_per_run"))
-        delay = float(get_option(self.db, "download_delay_seconds"))
-        premium = get_option(self.db, "premium_quality") == "1"
-        summary.deferred = max(0, len(todo) - limit)
-        todo = todo[:limit]
 
+    def premium_on(self) -> bool:
+        return get_option(self.db, "premium_quality") == "1"
+
+    @contextmanager
+    def _cookie_file(self, netscape: str, gen: str | None):
+        """The cookies as a file for yt-dlp, private to this process, saved back afterwards."""
         self.tmp_root.mkdir(parents=True, exist_ok=True)
         cookies_file = self.tmp_root / f"cookies-{os.getpid()}-{threading.get_ident()}.txt"
         fd = os.open(cookies_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as fh:
             fh.write(netscape)
-        consecutive = 0
-        rules = self.layout_rules()
         try:
-            for n, t in enumerate(todo, start=1):
-                self.progress = {"phase": "Downloading", "done": n - 1, "total": len(todo), "current": t["title"]}
-                meta = self.meta_for(t, rules)
-                try:
-                    rel, _ = produce_track(self.downloader, meta, self.music_dir,
-                                           lambda suffix, meta=meta: self.target_path(meta, suffix),
-                                           cookies_file, premium=premium, tmp_root=self.tmp_root,
-                                           cover_override=self._custom_cover(t["custom_cover"]))
-                except Exception as exc:
-                    consecutive += 1
-                    msg = str(exc).splitlines()[0][:400] if str(exc) else type(exc).__name__
-                    self.db.execute("UPDATE tracks SET status = 'failed', attempts = attempts + 1, error = ?, "
-                                    "updated_at = ? WHERE video_id = ?", (msg, time.time(), t["video_id"]))
-                    summary.failed.append(t["title"])
-                    log.warning("Download failed for %s: %s", t["video_id"], msg)
-                    if looks_like_auth_error(str(exc)):
-                        # Every other download would fail the same way; stop cleanly.
-                        self.cookies.record_failure(f"YouTube refused a download: {msg}")
-                        summary.errors.append(
-                            "YouTube stopped accepting the saved cookies. Downloads are paused until you "
-                            "upload fresh ones in Settings.")
-                        summary.deferred += len(todo) - n
-                        break
-                    if consecutive >= MAX_CONSECUTIVE_FAILURES:
-                        summary.errors.append(
-                            f"Stopped after {consecutive} failures in a row. Last error: {msg}. "
-                            "If this keeps happening, your cookies may need refreshing.")
-                        summary.deferred += len(todo) - n
-                        break
-                else:
-                    consecutive = 0
-                    try:
-                        self.place_artist_nfo(rel, meta)
-                    except OSError as exc:
-                        log.warning("Could not write artist.nfo for %s: %s", rel, exc)
-                    self.db.execute(
-                        "UPDATE tracks SET status = 'downloaded', file_path = ?, error = NULL, attempts = 0, "
-                        "downloaded_at = ?, updated_at = ?, tags_rev = ? WHERE video_id = ?",
-                        (rel.as_posix(), time.time(), time.time(), TAGS_REV, t["video_id"]))
-                    summary.downloaded += 1
-                    summary.downloaded_titles.append(t["title"])
-                if delay and n < len(todo):
-                    self.sleep(delay)
+            yield cookies_file
         finally:
             # yt-dlp writes the refreshed values YouTube sent back into this file.
             try:
@@ -800,10 +770,233 @@ class SyncEngine:
             except Exception:
                 log.warning("Could not save refreshed cookies from yt-dlp", exc_info=True)
             cookies_file.unlink(missing_ok=True)
+
+    def _download_and_upgrade(self, netscape: str, gen: str | None, summary: SyncSummary) -> None:
+        """New downloads first; whatever is left of the per-run limit goes to upgrades."""
+        todo = self._download_todo()
+        upgrades = self.premium_on() and self.db.one("SELECT 1 FROM tracks WHERE upgrade_queued = 1")
+        if not todo and not upgrades:
+            return
+        limit = int(get_option(self.db, "max_downloads_per_run"))
+        with self._cookie_file(netscape, gen) as cookies_file:
+            attempted, stop = self._download_missing(todo, limit, cookies_file, summary)
+            if upgrades:
+                self._upgrade_quality(cookies_file, 0 if stop else limit - attempted, summary)
+
+    def _download_missing(self, todo: list[Any], limit: int, cookies_file: Path,
+                          summary: SyncSummary) -> tuple[int, bool]:
+        """Download wanted songs. Returns (downloads tried, whether YouTube stopped us)."""
+        if not todo:
+            return 0, False
+        delay = float(get_option(self.db, "download_delay_seconds"))
+        premium = self.premium_on()
+        summary.deferred = max(0, len(todo) - limit)
+        todo = todo[:limit]
+
+        consecutive = 0
+        attempted = 0
+        stopped = False
+        got = {"premium": 0, "standard": 0}
+        rules = self.layout_rules()
+        for n, t in enumerate(todo, start=1):
+            self.progress = {"phase": "Downloading", "done": n - 1, "total": len(todo), "current": t["title"]}
+            meta = self.meta_for(t, rules)
+            attempted += 1
+            try:
+                rel, desc = produce_track(self.downloader, meta, self.music_dir,
+                                          lambda suffix, meta=meta: self.target_path(meta, suffix),
+                                          cookies_file, premium=premium, tmp_root=self.tmp_root,
+                                          cover_override=self._custom_cover(t["custom_cover"]))
+            except Exception as exc:
+                consecutive += 1
+                msg = str(exc).splitlines()[0][:400] if str(exc) else type(exc).__name__
+                self.db.execute("UPDATE tracks SET status = 'failed', attempts = attempts + 1, error = ?, "
+                                "updated_at = ? WHERE video_id = ?", (msg, time.time(), t["video_id"]))
+                summary.failed.append(t["title"])
+                log.warning("Download failed for %s: %s", t["video_id"], msg)
+                if looks_like_auth_error(str(exc)):
+                    # Every other download would fail the same way; stop cleanly.
+                    self.cookies.record_failure(f"YouTube refused a download: {msg}")
+                    summary.errors.append(
+                        "YouTube stopped accepting the saved cookies. Downloads are paused until you "
+                        "upload fresh ones in Settings.")
+                    summary.deferred += len(todo) - n
+                    stopped = True
+                    break
+                if consecutive >= MAX_CONSECUTIVE_FAILURES:
+                    summary.errors.append(
+                        f"Stopped after {consecutive} failures in a row. Last error: {msg}. "
+                        "If this keeps happening, your cookies may need refreshing.")
+                    summary.deferred += len(todo) - n
+                    stopped = True
+                    break
+            else:
+                consecutive = 0
+                fmt = format_id(desc)
+                got["premium" if is_premium(fmt) else "standard"] += 1
+                try:
+                    self.place_artist_nfo(rel, meta)
+                except OSError as exc:
+                    log.warning("Could not write artist.nfo for %s: %s", rel, exc)
+                self.db.execute(
+                    "UPDATE tracks SET status = 'downloaded', file_path = ?, error = NULL, attempts = 0, "
+                    "downloaded_at = ?, updated_at = ?, tags_rev = ?, audio_format = ?, audio_desc = ?, "
+                    "upgrade_queued = 0 WHERE video_id = ?",
+                    (rel.as_posix(), time.time(), time.time(), TAGS_REV, fmt, desc, t["video_id"]))
+                summary.downloaded += 1
+                summary.downloaded_titles.append(t["title"])
+            if delay and n < len(todo):
+                self.sleep(delay)
+        if premium:
+            self._note_premium_result(got, summary)
         if summary.downloaded:
             self.db.log_event("download", f"Downloaded {summary.downloaded} tracks")
         if summary.failed:
             self.db.log_event("download", f"{len(summary.failed)} downloads failed", json.dumps(summary.failed))
+        return attempted, stopped
+
+    def _note_premium_result(self, got: dict[str, int], summary: SyncSummary) -> None:
+        """Warn once when Premium quality is on but only standard streams came back."""
+        if got["premium"]:
+            self.db.set_setting("premium_fallback", None)
+        elif got["standard"] and not self.db.get_setting("premium_fallback"):
+            self.db.set_setting("premium_fallback", str(time.time()))
+            summary.warnings.append(PREMIUM_FALLBACK_WARNING)
+            self.db.log_event("download", PREMIUM_FALLBACK_WARNING)
+
+    # ------------------------------------------------------------ Premium quality upgrade
+
+    def quality_counts(self) -> dict[str, int]:
+        """Downloaded songs by the stream they came from, for Settings."""
+        row = self.db.one(
+            "SELECT"
+            " SUM(audio_format IN ('774', '141')) AS premium,"
+            " SUM(audio_format IS NOT NULL AND audio_format NOT IN ('774', '141')) AS standard,"
+            " SUM(audio_format IS NULL) AS unknown,"
+            " SUM(upgrade_queued) AS queued "
+            "FROM tracks WHERE status = 'downloaded' AND file_path IS NOT NULL")
+        return {k: int(row[k] or 0) for k in ("premium", "standard", "unknown", "queued")}
+
+    def queue_upgrades(self) -> int:
+        """Mark every downloaded song not known to be Premium quality for the upgrade pass."""
+        return self.db.execute(
+            "UPDATE tracks SET upgrade_queued = 1 WHERE status = 'downloaded' AND file_path IS NOT NULL "
+            "AND (audio_format IS NULL OR audio_format NOT IN ('774', '141'))").rowcount
+
+    def cancel_upgrades(self) -> int:
+        return self.db.execute("UPDATE tracks SET upgrade_queued = 0 WHERE upgrade_queued = 1").rowcount
+
+    def _measure(self, t: Any, path: Path) -> str | None:
+        """Work out the stream of a song saved before YTMLS recorded it, from the file."""
+        try:
+            codec, kbps = media.probe_audio(path)
+        except Exception as exc:
+            log.warning("Could not read the bitrate of %s: %s", t["file_path"], exc)
+            return None
+        premium = codec in ("opus", "aac") and kbps >= PREMIUM_MIN_KBPS
+        fmt = {"opus": "774", "aac": "141"}[codec] if premium else {"opus": "251", "aac": "140"}.get(codec, codec)
+        self.db.execute("UPDATE tracks SET audio_format = ?, audio_desc = ? WHERE video_id = ?",
+                        (fmt, f"{codec} about {kbps}kbps (read from the file)", t["video_id"]))
+        return fmt
+
+    def _upgrade_quality(self, cookies_file: Path, budget: int, summary: SyncSummary) -> None:
+        """Replace songs saved from a standard stream with YouTube's Premium stream.
+
+        Opt-in from Settings, and only while Premium quality is on. A song is replaced
+        only when YouTube offers a Premium stream (774 or 141) for it, so a file can
+        never get worse. Songs already from a Premium stream are skipped without asking
+        YouTube anything. Uses what's left of the per-run download limit.
+        """
+        pending_removal = self._pending_removals("track")
+        todo = [t for t in self.db.all("SELECT * FROM tracks WHERE upgrade_queued = 1 AND status = 'downloaded' "
+                                       "AND file_path IS NOT NULL ORDER BY downloaded_at")
+                if t["video_id"] not in pending_removal]
+        delay = float(get_option(self.db, "download_delay_seconds"))
+        rules = self.layout_rules()
+        tried = upgraded = unavailable = failures = 0
+        for t in todo:
+            self.progress = {"phase": "Upgrading to Premium quality", "done": tried, "total": budget,
+                             "current": t["title"]}
+            old_rel = Path(t["file_path"])
+            try:
+                old = media.ensure_inside(self.music_dir, old_rel)
+            except ValueError:
+                old = None
+            fmt = t["audio_format"]
+            if old is not None and old.is_file() and fmt is None:
+                fmt = self._measure(t, old)
+            if old is None or not old.is_file() or is_premium(fmt):
+                self.db.execute("UPDATE tracks SET upgrade_queued = 0 WHERE video_id = ?", (t["video_id"],))
+                continue
+            if tried >= budget:
+                break
+            if tried and delay:
+                self.sleep(delay)
+            tried += 1
+            # Same container first, so the file keeps its name and Jellyfin keeps its play counts.
+            formats = ("141", "774") if old.suffix.lower() == ".m4a" else PREMIUM_FORMATS
+            meta = self.meta_for(t, rules)
+
+            def place(suffix: str, old_rel: Path = old_rel, vid: str = t["video_id"]) -> Path:
+                rel = old_rel.with_suffix(suffix)
+                if rel != old_rel and (self.music_dir / rel).exists():
+                    rel = old_rel.with_name(f"{old_rel.stem} [{vid}]{suffix}")
+                return rel
+
+            try:
+                result = produce_track(self.downloader, meta, self.music_dir, place, cookies_file,
+                                       premium=True, tmp_root=self.tmp_root,
+                                       cover_override=self._custom_cover(t["custom_cover"]),
+                                       only_formats=formats)
+            except Exception as exc:
+                msg = str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__
+                log.warning("Upgrade failed for %s: %s", t["video_id"], msg)
+                self.db.execute("UPDATE tracks SET upgrade_queued = 0, upgrade_checked_at = ? WHERE video_id = ?",
+                                (time.time(), t["video_id"]))
+                failures += 1
+                if looks_like_auth_error(str(exc)):
+                    self.cookies.record_failure(f"YouTube refused a download: {msg}")
+                    summary.errors.append("YouTube stopped accepting the saved cookies during the upgrade to "
+                                          "Premium quality. Upload fresh ones in Settings.")
+                    break
+                if failures >= MAX_CONSECUTIVE_FAILURES:
+                    summary.errors.append(f"Stopped upgrading to Premium quality after {failures} failures in a "
+                                          f"row. Last error: {msg}")
+                    break
+                continue
+            failures = 0
+            self.db.execute("UPDATE tracks SET upgrade_queued = 0, upgrade_checked_at = ? WHERE video_id = ?",
+                            (time.time(), t["video_id"]))
+            if result is None:
+                unavailable += 1
+                if not upgraded and unavailable >= UPGRADE_MAX_UNAVAILABLE:
+                    self.cancel_upgrades()
+                    note = (f"Stopped upgrading to Premium quality: YouTube had no Premium stream for "
+                            f"{unavailable} songs in a row. The cookies are probably not from a Premium account.")
+                    summary.warnings.append(note)
+                    self.db.log_event("download", note)
+                    break
+                continue
+            unavailable = 0
+            new_rel, desc = result
+            if new_rel != old_rel:
+                # The new stream came in another container: drop the old file, keep its lyrics.
+                new_full = media.ensure_inside(self.music_dir, new_rel)
+                for side in media.lyric_sidecars(old):
+                    target = new_full.with_suffix(side.suffix)
+                    if not target.exists():
+                        os.replace(side, target)
+                old.unlink(missing_ok=True)
+            self.db.execute("UPDATE tracks SET file_path = ?, audio_format = ?, audio_desc = ?, updated_at = ? "
+                            "WHERE video_id = ?", (new_rel.as_posix(), format_id(desc), desc, time.time(),
+                                                   t["video_id"]))
+            upgraded += 1
+        summary.upgraded = upgraded
+        summary.upgrades_pending = int(self.db.one("SELECT COUNT(*) AS n FROM tracks WHERE upgrade_queued = 1")["n"])
+        if upgraded:
+            self.db.log_event("download", f"Upgraded {plural(upgraded, 'song')} to Premium quality"
+                                          + (f", {summary.upgrades_pending} left for later runs"
+                                             if summary.upgrades_pending else ""))
 
     # ------------------------------------------------------------ lyrics
 
