@@ -34,6 +34,7 @@ Check an album or playlist in the library and it's downloaded on the next sync. 
 - Songs with several artists are filed under the first one, with every artist written as a separate tag so Jellyfin lists the song under each.
 - Each playlist becomes `Playlists/<name>.m3u8`. A song in several playlists is stored once.
 - Audio is saved as YouTube sends it, without re-encoding: about 160 kbps Opus, or 256 kbps with **Premium quality** on and a Premium account. Older MP3s are left as they are.
+- Each song's track page shows which stream it came from. If Premium quality is on but YouTube keeps sending the standard stream, Settings and the sync notification say so once. With Premium quality on, **Settings → Sync → Upgrade songs you already have** re-downloads older songs in Premium quality over the next syncs. A file is only replaced when YouTube has a Premium stream for it in the same format, so it keeps its name and its Jellyfin play counts (old MP3s excepted), and the upgrade stops by itself if the first few songs have none.
 - Up to 200 downloads per sync (you can change this), so a big first sync spreads over several runs. Failed downloads are retried up to 5 times.
 
 Two settings help with how Jellyfin shows albums:

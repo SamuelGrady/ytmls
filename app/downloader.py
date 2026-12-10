@@ -17,6 +17,22 @@ from .media import TrackMeta
 # stream when the account doesn't get them.
 FORMAT_STANDARD = "bestaudio/best"
 FORMAT_PREMIUM = "774/141/bestaudio/best"
+# Streams only Premium accounts get. A song stored from one of these is never replaced.
+PREMIUM_FORMATS = ("774", "141")
+
+
+class PremiumInOtherContainer(Exception):
+    """YouTube has a Premium stream for the song, but not one of the formats asked for."""
+
+
+def format_id(desc: str | None) -> str | None:
+    """The yt-dlp format id at the start of a source description ("251 opus 160kbps")."""
+    first = (desc or "").split(" ", 1)[0]
+    return first.split("-", 1)[0] or None
+
+
+def is_premium(fmt: str | None) -> bool:
+    return fmt in PREMIUM_FORMATS
 
 
 class Downloader(Protocol):
@@ -24,13 +40,20 @@ class Downloader(Protocol):
         """Download the best audio stream into workdir. Returns (path, description)."""
         ...
 
+    def fetch_premium_audio(self, video_id: str, workdir: Path, cookies_file: Path,
+                            formats: tuple[str, ...]) -> tuple[Path, str] | None:
+        """Download one of ``formats`` if YouTube offers it. Returns None, downloading
+        nothing, when it offers no Premium stream at all, and raises
+        PremiumInOtherContainer when it only has a Premium stream not in ``formats``.
+        Costs the same requests as a normal download."""
+        ...
+
 
 class YtDlpDownloader:
-    def fetch_audio(self, video_id: str, workdir: Path, cookies_file: Path, premium: bool) -> tuple[Path, str]:
-        from yt_dlp import YoutubeDL
-
-        opts = {
-            "format": FORMAT_PREMIUM if premium else FORMAT_STANDARD,
+    @staticmethod
+    def _opts(fmt: str, workdir: Path, cookies_file: Path) -> dict:
+        return {
+            "format": fmt,
             "outtmpl": str(workdir / "%(id)s.%(ext)s"),
             "cookiefile": str(cookies_file),
             "noplaylist": True,
@@ -45,9 +68,9 @@ class YtDlpDownloader:
             "cachedir": str(workdir / ".cache"),
             "overwrites": True,
         }
-        url = f"https://music.youtube.com/watch?v={video_id}"
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+
+    @staticmethod
+    def _result(info: dict, workdir: Path, video_id: str) -> tuple[Path, str]:
         path = Path(info["requested_downloads"][0]["filepath"]) if info.get("requested_downloads") else None
         if path is None or not path.exists():
             candidates = [p for p in workdir.glob(f"{video_id}.*") if p.is_file()]
@@ -56,6 +79,34 @@ class YtDlpDownloader:
             path = candidates[0]
         desc = f"{info.get('format_id')} {info.get('acodec')} {round(info.get('abr') or 0)}kbps"
         return path, desc
+
+    def fetch_audio(self, video_id: str, workdir: Path, cookies_file: Path, premium: bool) -> tuple[Path, str]:
+        from yt_dlp import YoutubeDL
+
+        opts = self._opts(FORMAT_PREMIUM if premium else FORMAT_STANDARD, workdir, cookies_file)
+        url = f"https://music.youtube.com/watch?v={video_id}"
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        return self._result(info, workdir, video_id)
+
+    def fetch_premium_audio(self, video_id: str, workdir: Path, cookies_file: Path,
+                            formats: tuple[str, ...]) -> tuple[Path, str] | None:
+        from yt_dlp import YoutubeDL
+
+        opts = self._opts("/".join(formats), workdir, cookies_file)
+        url = f"https://music.youtube.com/watch?v={video_id}"
+        with YoutubeDL(opts) as ydl:
+            # Read the stream list first, then download from that same answer, so a song
+            # without a Premium stream costs one lookup and no download.
+            info = ydl.extract_info(url, download=False, process=False)
+            offered = {str(f.get("format_id") or "") for f in info.get("formats") or []}
+            if not offered.intersection(formats):
+                other = sorted(offered.intersection(PREMIUM_FORMATS))
+                if other:
+                    raise PremiumInOtherContainer(f"Only Premium stream {', '.join(other)} is offered")
+                return None
+            info = ydl.process_ie_result(info, download=True)
+        return self._result(info, workdir, video_id)
 
 
 def produce_track(
@@ -68,16 +119,27 @@ def produce_track(
     premium: bool,
     tmp_root: Path,
     cover_override: tuple[bytes, str] | None = None,
-) -> tuple[Path, str]:
+    only_formats: tuple[str, ...] | None = None,
+) -> tuple[Path, str] | None:
     """Download, tag and atomically place one track.
 
     The audio stream is kept exactly as YouTube sent it. ``place`` maps the file's
     suffix (which depends on the stream that came back) to its path in the music
-    folder. Returns (that path, a source description).
+    folder. Returns (that path, a source description). With ``only_formats``, only
+    those streams are accepted, and None is returned, with nothing changed on disk,
+    when YouTube doesn't offer any of them.
     """
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="dl-") as tmp:
         workdir = Path(tmp)
-        src, desc = downloader.fetch_audio(meta.video_id, workdir, cookies_file, premium)
+        if only_formats:
+            got = downloader.fetch_premium_audio(meta.video_id, workdir, cookies_file, only_formats)
+            if got is None:
+                return None
+            src, desc = got
+            if format_id(desc) not in only_formats:
+                raise RuntimeError(f"yt-dlp returned stream {desc} instead of a Premium one")
+        else:
+            src, desc = downloader.fetch_audio(meta.video_id, workdir, cookies_file, premium)
         out = media.remux_audio(src, workdir)
         rel_path = place(out.suffix)
         dest = media.ensure_inside(music_dir, rel_path)

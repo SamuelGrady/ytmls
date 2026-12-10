@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 # Every ytmusicapi method that writes to the account.
 MUTATING = {
     "rate_song", "rate_playlist", "edit_song_library_status", "edit_playlist", "create_playlist",
@@ -62,3 +64,45 @@ def test_downloader_never_marks_videos_watched(monkeypatch, tmp_path):
     assert "postprocessors" not in captured  # yt-dlp never re-encodes; the stream is only remuxed
     YtDlpDownloader().fetch_audio("x", tmp_path, tmp_path / "c.txt", premium=True)
     assert captured["format"].startswith("774/141/")
+
+
+def test_premium_only_fetch_downloads_nothing_without_a_premium_stream(monkeypatch, tmp_path):
+    """The upgrade asks for the stream list once and only downloads a Premium stream."""
+    captured = {"downloads": 0}
+    offered = ["251", "140"]
+
+    class FakeYDL:
+        def __init__(self, opts):
+            captured.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download, process=True):
+            assert download is False and process is False
+            return {"formats": [{"format_id": f} for f in offered]}
+
+        def process_ie_result(self, info, download):
+            captured["downloads"] += 1
+            out = tmp_path / "x.webm"
+            out.write_bytes(b"x")
+            return {"requested_downloads": [{"filepath": str(out)}], "format_id": "774", "acodec": "opus",
+                    "abr": 256}
+
+    import yt_dlp
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    from app.downloader import YtDlpDownloader
+    d = YtDlpDownloader()
+    assert d.fetch_premium_audio("x", tmp_path, tmp_path / "c.txt", ("774", "141")) is None
+    assert captured["downloads"] == 0 and captured["mark_watched"] is False
+    assert captured["format"] == "774/141"
+    offered.append("774")
+    from app.downloader import PremiumInOtherContainer
+    with pytest.raises(PremiumInOtherContainer):  # an .m4a asks for 141 only
+        d.fetch_premium_audio("x", tmp_path, tmp_path / "c.txt", ("141",))
+    assert captured["downloads"] == 0
+    _, desc = d.fetch_premium_audio("x", tmp_path, tmp_path / "c.txt", ("774", "141"))
+    assert desc == "774 opus 256kbps" and captured["downloads"] == 1
