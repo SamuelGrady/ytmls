@@ -168,6 +168,8 @@ class SyncSummary:
             parts.append(f"{self.upgraded} upgraded to Premium quality")
         if self.deferred:
             parts.append(f"{self.deferred} left for next run")
+        if self.upgrades_pending:
+            parts.append(f"{plural(self.upgrades_pending, 'upgrade')} left for next run")
         if self.removals_queued:
             n = len(self.removals_queued)
             parts.append(f"{plural(n, 'removal')} need{'s' if n == 1 else ''} your OK")
@@ -914,8 +916,10 @@ class SyncEngine:
         delay = float(get_option(self.db, "download_delay_seconds"))
         rules = self.layout_rules()
         tried = upgraded = unavailable = failures = other_container = 0
-        for t in todo:
-            self.progress = {"phase": "Upgrading to Premium quality", "done": tried, "total": budget,
+        for n, t in enumerate(todo):
+            # Songs already in Premium quality are checked from the file and drop out of the count.
+            total = min(budget, tried + len(todo) - n)
+            self.progress = {"phase": "Upgrading to Premium quality", "done": tried, "total": total,
                              "current": t["title"]}
             old_rel = Path(t["file_path"])
             try:

@@ -221,3 +221,20 @@ def test_stop_upgrading(ready, authed):
     assert ready.state.engine.quality_counts()["queued"] == 0
     ready.state.engine.run("manual")
     assert FakeDownloader.premium_calls == []
+
+
+def test_library_page_shows_waiting_upgrades(ready, authed):
+    enable(ready, "MPREb_1")
+    ready.state.engine.run("manual")
+    premium_on(ready)
+    queue(ready, authed)
+    page = authed.get("/").text
+    assert "2 songs waiting for the Premium quality upgrade" in page
+    assert authed.get("/api/status").json()["pending_upgrades"] == 2
+    ready.state.db.set_setting("max_downloads_per_run", "1")
+    FakeDownloader.premium_account = True
+    s = ready.state.engine.run("manual")
+    assert "1 upgraded to Premium quality" in s.headline() and "1 upgrade left for next run" in s.headline()
+    assert "1 song waiting for the Premium quality upgrade" in authed.get("/").text
+    ready.state.db.set_setting("premium_quality", "0")
+    assert "waiting for the Premium quality upgrade" not in authed.get("/").text

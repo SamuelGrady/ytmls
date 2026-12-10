@@ -560,6 +560,8 @@ def create_app(
                          "error": last["error"]} if last else None,
             "next_run": scheduler.next_run_at(),
             "pending_removals": db.one("SELECT COUNT(*) AS n FROM removals WHERE decision IS NULL")["n"],
+            "pending_upgrades": db.one("SELECT COUNT(*) AS n FROM tracks WHERE upgrade_queued = 1")["n"]
+            if engine.premium_on() else 0,
         }
 
     @app.post("/sync/now")
