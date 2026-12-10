@@ -5,6 +5,7 @@ can be bookmarked or shared, and the browser's back button returns to it.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
@@ -52,6 +53,14 @@ FORMATS: dict[str, tuple[str, str]] = {
                        "AND lower(t.file_path) NOT LIKE '%.m4a' AND lower(t.file_path) NOT LIKE '%.mp3'"),
 }
 
+PREMIUM_SQL = "t.audio_format IN ('774', '141')"
+QUALITIES: dict[str, tuple[str, str]] = {
+    "premium": ("Premium (256 kbps)", PREMIUM_SQL),
+    "standard": ("Standard", f"t.audio_format IS NOT NULL AND NOT {PREMIUM_SQL}"),
+    "unknown": ("Not known yet", "t.file_path IS NOT NULL AND t.audio_format IS NULL"),
+    "upgrading": ("Waiting for upgrade", "t.upgrade_queued = 1"),
+}
+
 EDITED: dict[str, tuple[str, str]] = {
     "yes": ("Edited", "(t.meta_locked = 1 OR t.custom_cover IS NOT NULL)"),
     "no": ("Not edited", "(t.meta_locked = 0 AND t.custom_cover IS NULL)"),
@@ -70,7 +79,8 @@ DEFAULT_DIR = {"added": "desc"}
 PER_PAGE = (50, 100, 200)
 
 # Query-string keys, in the order links are built.
-KEYS = ("q", "status", "artist", "album", "source", "release", "lyrics", "format", "edited", "sort", "dir", "per", "page")
+KEYS = ("q", "status", "artist", "album", "source", "release", "lyrics", "format", "quality", "edited", "sort", "dir",
+        "per", "page")
 
 
 @dataclass
@@ -83,6 +93,7 @@ class TrackQuery:
     release: str = ""
     lyrics: str = ""
     format: str = ""
+    quality: str = ""
     edited: str = ""
     sort: str = "artist"
     dir: str = "asc"
@@ -116,6 +127,7 @@ class TrackQuery:
             release=pick("release", RELEASES),
             lyrics=pick("lyrics", LYRICS),
             format=pick("format", FORMATS),
+            quality=pick("quality", QUALITIES),
             edited=pick("edited", EDITED),
             sort=sort, dir=direction,
             per=per if per in PER_PAGE else 100,
@@ -150,7 +162,7 @@ class TrackQuery:
     @property
     def filtered(self) -> bool:
         return any((self.q, self.artist, self.album, self.source, self.release, self.lyrics, self.format,
-                    self.edited))
+                    self.quality, self.edited))
 
 
 @dataclass
@@ -187,7 +199,7 @@ def _where(query: TrackQuery, skip_status: bool = False) -> tuple[str, list]:
                      "AND it.item_id = ? AND it.removed_at IS NULL)")
         params.append(query.source)
     for value, table in ((query.release, RELEASES), (query.lyrics, LYRICS), (query.format, FORMATS),
-                         (query.edited, EDITED)):
+                         (query.quality, QUALITIES), (query.edited, EDITED)):
         if value:
             conds.append(table[value][1])
     if not skip_status:
@@ -232,7 +244,8 @@ def load(db: Database, query: TrackQuery) -> TrackPage:
     if query.source:
         chips.append((f"In: {source_title or query.source}", query.url(source="")))
     for key, table, prefix in (("release", RELEASES, "Release"), ("lyrics", LYRICS, "Lyrics"),
-                               ("format", FORMATS, "Format"), ("edited", EDITED, "")):
+                               ("format", FORMATS, "Format"), ("quality", QUALITIES, "Quality"),
+                               ("edited", EDITED, "")):
         value = getattr(query, key)
         if value:
             label = table[value][0]
@@ -245,6 +258,20 @@ def load(db: Database, query: TrackQuery) -> TrackPage:
 def artists_of(row) -> list[str]:
     """Each artist of a track on its own, for per-artist filter links."""
     return parse_names(row["artist_names"]) or ([row["artists"]] if row["artists"] else [])
+
+
+def quality(row) -> tuple[str, str, str] | None:
+    """(filter key, short label, tooltip) for a stored song's audio quality, or None if not stored."""
+    if not row["file_path"]:
+        return None
+    desc = row["audio_desc"] or ""
+    m = re.search(r"(\d+)\s*kbps", desc)
+    kbps = f"{m.group(1)}k" if m and m.group(1) != "0" else ""
+    if row["audio_format"] is None:
+        return "unknown", "?", "Saved before YTMLS recorded the stream; measured during the next upgrade"
+    if row["audio_format"] in ("774", "141"):
+        return "premium", f"Premium {kbps}".strip(), desc
+    return "standard", kbps or "standard", desc
 
 
 def file_format(row) -> str:

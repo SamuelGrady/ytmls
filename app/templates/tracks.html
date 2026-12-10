@@ -41,7 +41,8 @@
       {% endfor %}
     </select></label>
   {% for name, label, table, anyl in (('release', 'Release', T.RELEASES, 'Any'), ('lyrics', 'Lyrics', T.LYRICS, 'Any'),
-                                      ('format', 'Format', T.FORMATS, 'Any'), ('edited', 'Edits', T.EDITED, 'Any')) %}
+                                      ('format', 'Format', T.FORMATS, 'Any'), ('quality', 'Quality', T.QUALITIES, 'Any'),
+                                      ('edited', 'Edits', T.EDITED, 'Any')) %}
   <label>{{ label }}
     <select name="{{ name }}">
       <option value="">{{ anyl }}</option>
@@ -81,6 +82,7 @@
     <th>Status</th>
     <th class="col-lyrics">Lyrics</th>
     <th class="col-format">Format</th>
+    <th class="col-format">Quality</th>
     <th class="col-num">{{ sorthead('length', 'Length') }}</th>
     <th class="col-added">{{ sorthead('added', 'Added') }}</th>
   </tr></thead>
@@ -115,6 +117,8 @@
       {% else %}<span class="muted">—</span>{% endif %}
     </td>
     <td class="col-format">{% set fmt = T.file_format(t) %}{% if fmt %}<a class="filter-link muted" href="{{ tq.url(format=fmt if fmt in T.FORMATS else 'other') }}">{{ fmt }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td class="col-format">{% set ql = T.quality(t) %}{% if ql %}<a class="{{ 'badge ok' if ql[0] == 'premium' else 'filter-link muted' }}" href="{{ tq.url(quality=ql[0]) }}" title="{{ ql[2] }}">{{ ql[1] }}</a>{% else %}<span class="muted">—</span>{% endif %}
+      {% if t.upgrade_queued %}<a class="badge" href="{{ tq.url(quality='upgrading') }}" title="Waiting for the Premium quality upgrade">upgrading</a>{% endif %}</td>
     <td class="col-num muted">{{ t.duration|mmss if t.duration else '—' }}</td>
     <td class="col-added muted small">{% if t.downloaded_at %}<span title="{{ t.downloaded_at|datetime }}">{{ t.downloaded_at|ago }}</span>{% else %}—{% endif %}</td>
   </tr>

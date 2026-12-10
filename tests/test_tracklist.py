@@ -32,6 +32,9 @@ def lib(app):
     add(db, "t4", "Delta", status="pending")
     add(db, "t5", "Echo", status="failed", artists=("Artist C",), album="Other")
     add(db, "t6", "Foxtrot", keep=1, lyrics="plain")
+    db.execute("UPDATE tracks SET audio_format = '774', audio_desc = '774 opus 256kbps' WHERE video_id = 't1'")
+    db.execute("UPDATE tracks SET audio_format = '140', audio_desc = '140 mp4a.40.2 129kbps', upgrade_queued = 1 "
+               "WHERE video_id = 't2'")
     db.execute("INSERT INTO library_items (id, kind, title, sync_enabled, first_seen, last_seen) "
                "VALUES ('PLx', 'playlist', 'Road Trip', 1, ?, ?)", (now, now))
     for i, vid in enumerate(("t2", "t3")):
@@ -70,6 +73,10 @@ def test_shows_every_status_by_default(lib, authed):
     ("format=m4a", {"Bravo"}),
     ("format=mp3", {"Charlie"}),
     ("edited=yes", {"Charlie"}),
+    ("quality=premium", {"Alpha"}),
+    ("quality=standard", {"Bravo"}),
+    ("quality=unknown", {"Charlie", "Foxtrot"}),
+    ("quality=upgrading", {"Bravo"}),
     ("status=downloaded&artist=Artist+C", {"Charlie"}),
 ])
 def test_filters(lib, authed, qs, expected):
@@ -138,3 +145,10 @@ def test_static_files_are_versioned_so_updates_show_at_once(authed):
     assert re.search(r'src="/static/app\.js\?v=[0-9a-f]{12}"', page)
     assert "immutable" in authed.get(css).headers["cache-control"]
     assert authed.get("/static/style.css").headers["cache-control"] == "no-cache"
+
+
+def test_quality_column(lib, authed):
+    page = authed.get("/tracks?status=downloaded").text
+    assert ">Premium 256k</a>" in page and ">129k</a>" in page and ">upgrading</a>" in page
+    assert 'title="Saved before YTMLS recorded the stream' in page
+    assert "Quality: Premium (256 kbps)" in authed.get("/tracks?quality=premium").text
