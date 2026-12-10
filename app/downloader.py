@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from collections.abc import Callable
@@ -19,6 +20,13 @@ FORMAT_STANDARD = "bestaudio/best"
 FORMAT_PREMIUM = "774/141/bestaudio/best"
 # Streams only Premium accounts get. A song stored from one of these is never replaced.
 PREMIUM_FORMATS = ("774", "141")
+# The Premium streams come from YouTube Music's web client. yt-dlp drops that client's
+# streams unless it sees the account is Premium (YouTube waives the PO token then), and
+# its check often misses Premium accounts. With Premium quality on, keep them anyway:
+# if the account isn't Premium they aren't offered, and a refused one falls back below.
+PREMIUM_EXTRACTOR_ARGS = {"youtube": {"formats": ["missing_pot"]}}
+
+log = logging.getLogger("ytmls.downloader")
 
 
 class PremiumInOtherContainer(Exception):
@@ -51,8 +59,9 @@ class Downloader(Protocol):
 
 class YtDlpDownloader:
     @staticmethod
-    def _opts(fmt: str, workdir: Path, cookies_file: Path) -> dict:
-        return {
+    def _opts(fmt: str, workdir: Path, cookies_file: Path, premium: bool = False) -> dict:
+        extra = {"extractor_args": PREMIUM_EXTRACTOR_ARGS} if premium else {}
+        return extra | {
             "format": fmt,
             "outtmpl": str(workdir / "%(id)s.%(ext)s"),
             "cookiefile": str(cookies_file),
@@ -83,9 +92,22 @@ class YtDlpDownloader:
     def fetch_audio(self, video_id: str, workdir: Path, cookies_file: Path, premium: bool) -> tuple[Path, str]:
         from yt_dlp import YoutubeDL
 
-        opts = self._opts(FORMAT_PREMIUM if premium else FORMAT_STANDARD, workdir, cookies_file)
+        from yt_dlp.utils import DownloadError
+
         url = f"https://music.youtube.com/watch?v={video_id}"
-        with YoutubeDL(opts) as ydl:
+        if premium:
+            try:
+                with YoutubeDL(self._opts(FORMAT_PREMIUM, workdir, cookies_file, premium=True)) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                return self._result(info, workdir, video_id)
+            except DownloadError as exc:
+                if "403" not in str(exc):
+                    raise
+                # YouTube refused the Premium stream; take the standard one instead.
+                log.warning("Premium stream refused for %s, using the standard one: %s", video_id, exc)
+                for leftover in workdir.glob(f"{video_id}.*"):
+                    leftover.unlink(missing_ok=True)
+        with YoutubeDL(self._opts(FORMAT_STANDARD, workdir, cookies_file)) as ydl:
             info = ydl.extract_info(url, download=True)
         return self._result(info, workdir, video_id)
 
@@ -93,7 +115,7 @@ class YtDlpDownloader:
                             formats: tuple[str, ...]) -> tuple[Path, str] | None:
         from yt_dlp import YoutubeDL
 
-        opts = self._opts("/".join(formats), workdir, cookies_file)
+        opts = self._opts("/".join(formats), workdir, cookies_file, premium=True)
         url = f"https://music.youtube.com/watch?v={video_id}"
         with YoutubeDL(opts) as ydl:
             # Read the stream list first, then download from that same answer, so a song

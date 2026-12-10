@@ -981,6 +981,8 @@ class SyncEngine:
             self.db.execute("UPDATE tracks SET upgrade_queued = 0, upgrade_checked_at = ? WHERE video_id = ?",
                             (time.time(), t["video_id"]))
             if result is None:
+                if t["release_type"] == "none":
+                    continue  # an uploaded video, not a catalog song: never has a Premium stream
                 unavailable += 1
                 if not upgraded and not other_container and unavailable >= UPGRADE_MAX_UNAVAILABLE:
                     self.cancel_upgrades()

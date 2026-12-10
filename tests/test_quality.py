@@ -238,3 +238,16 @@ def test_library_page_shows_waiting_upgrades(ready, authed):
     assert "1 song waiting for the Premium quality upgrade" in authed.get("/").text
     ready.state.db.set_setting("premium_quality", "0")
     assert "waiting for the Premium quality upgrade" not in authed.get("/").text
+
+
+def test_uploaded_videos_dont_count_towards_giving_up(ready, authed, monkeypatch):
+    monkeypatch.setattr(sync, "UPGRADE_MAX_UNAVAILABLE", 2)
+    enable(ready, "MPREb_1", "PL1")
+    ready.state.engine.run("manual")
+    ready.state.db.execute("UPDATE tracks SET downloaded_at = 0 WHERE video_id = 'v9'")  # checked first
+    assert track(ready, "v9")["release_type"] == "none"
+    premium_on(ready)
+    queue(ready, authed)
+    s = ready.state.engine.run("manual")
+    assert [c[0] for c in FakeDownloader.premium_calls] == ["v9", "a1", "a2"]
+    assert any("2 songs in a row" in w for w in s.warnings)
